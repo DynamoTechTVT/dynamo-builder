@@ -1,6 +1,6 @@
 ---
 name: forms-legacy-migration
-description: Use when cloning/migrating a full legacy project (KontrolID/Smap, or any external system) into DynamoForms via the scripts/legacy-migration/ pipeline of forms-dynamo — extracting the legacy form definition and data, transforming it to the Dynamo schema, loading into a QA/sandbox project through the real M2M API, verifying KID↔destination parity, promoting a whole project QA→PROD (forms, shared_resources, responses, blobs), backfilling attachments (photos, signatures, evidence) from the legacy system, and wiping/rolling back a failed run. Covers the 20+ scripts, the config contract (fieldMapping, repeaterGroups, dedupeLatestPerGroup, generateOrdinal, derivedFields, legacyStatus), the three response matchers (business key, client_local_id, promote lineage), when `--via-promote` is mandatory, and the real gotchas measured in production (14.351 emails sent by a load without p_skip_notifications, 5.000-row silent truncation, stale state files, obsolete destinationFormId). General cross-client playbook for a zero-context agent.
+description: Use when migrating a legacy project (KontrolID/Smap, or other systems) into DynamoForms via forms-dynamo's scripts/legacy-migration/ pipeline — extract legacy form definition and data, transform to the Dynamo schema, load into QA/sandbox via the M2M API, verify KID↔destination parity, promote a project QA→PROD (forms, shared_resources, responses, blobs), backfill attachments (photos, signatures, evidence), and wipe/roll back a failed run. Covers 20+ scripts, config contract (fieldMapping, repeaterGroups, dedupeLatestPerGroup, generateOrdinal, derivedFields, legacyStatus), three response matchers (business key, client_local_id, promote lineage), when `--via-promote` is mandatory, and gotchas from production (14.351 emails from a load without p_skip_notifications, 5.000-row silent truncation, stale state files, obsolete destinationFormId). Cross-client playbook for a zero-context agent.
 ---
 
 # forms-legacy-migration — clonar un proyecto COMPLETO desde un sistema legado a DynamoForms
@@ -312,7 +312,8 @@ entre proyectos** (§9.4).
   "eventTimestampField": "Hora de Subida",  // default 'Hora de Subida' → filled_at_local
   "destinationFormId": "<uuid>",       // lo escribe clone-project.mjs, o se setea a mano
   "fieldMapping": { "comp-XXX": { ... } },  // §3.3
-  "paused": false, "pausedReason": "...",   // omite el form en TODAS las etapas
+  "paused": false, "pausedReason": "...",   // omite el form en extract / transform / wipe / load / patch-fields / verify-parity
+                                             // ⚠️ clone-project.mjs y deactivate-legacy-inactive.mjs NO lo chequean
   "cloneStatus": "active",             // status con el que clone-project crea el form
   "wipeAlsoBulkUpload": true,          // §8.1
   "legacyStatus": { "sourceField": "Estado", "inactiveValues": ["Inactivo"] },  // §3.8
@@ -554,7 +555,7 @@ node clone-project.mjs      --config ... [--target-project-id <uuid>] [--dry-run
 node extract.mjs            --config ... [--only slug1,slug2]
 node transform.mjs          --config ... [--only ...]
 #   → REVISAR silver/<slug>.warnings.json ANTES de seguir
-node wipe.mjs               --config ... [--only ...] [--dry-run] [--reason "..."]
+node wipe.mjs               --config ... [--only ...] [--dry-run] [--reason "..."]  # ⚠️ destructivo, ver §8.1
 node load.mjs               --config ... [--only ...] [--dry-run] [--reset-state]
 node deactivate-legacy-inactive.mjs --config ... [--only ...] [--dry-run] [--chunk-size 500]
 node verify-parity.mjs      --config ... [--only ...] [--sample 25]
@@ -781,8 +782,8 @@ node check-field-coverage.mjs --config configs/<c>.prod.json \
 `--matcher business`, donde el linaje no se usa para matchear pero sí para
 resolver el `destinationFormId` vivo (§9.3): `loadPromoteLineage` corre siempre,
 antes de bifurcar por matcher. Falta uno ⇒ `exit 1`. Acepta además
-`--promote-run <dir>`. No tiene `--dry-run` ni `--limit`: es read-only por
-construcción, no hay nada que ensayar.
+`--promote-run <dir>` y `--include-inactive`. No tiene `--dry-run` ni
+`--limit`: es read-only por construcción, no hay nada que ensayar.
 
 ⚠️ **Hardcode de cliente**: en `--matcher business` la clave de negocio del lado
 del legado es la columna **`identificacion`**, escrita literal en el script

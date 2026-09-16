@@ -1,6 +1,6 @@
 ---
 name: analytics-builder
-description: Use when designing or building a dashboard in Dynamo Analytics (analytics-dynamo) via its MCP tools analytics_* (analytics_create_dashboard, analytics_attach_dataset, analytics_set_dashboard_relation, analytics_get_spec_format, analytics_check_spec, analytics_set_dashboard_spec, analytics_edit_component, analytics_preview_widget_query, analytics_run_widget_query, analytics_grant_dashboard_access, analytics_set_presence_config, etc.) for ANY Dynamo client/project — general and cross-client, not scoped to one customer's instance. Covers the full dashboard lifecycle (create → attach datasets → declare relations → author the declarative spec → run/preview the query engine → configure access → presence/branding → publication state), the 12 creatable component types over 11 query sources, the dashboard↔dataset↔form model, and the real authorization model (project entitlement, dashboard roles, access groups, inherited Forms roles, project-grain grants). Use for a zero-context agent that needs to build a production-quality dashboard end-to-end.
+description: Use when building a dashboard in Dynamo Analytics (analytics-dynamo) via MCP tools analytics_* (analytics_create_dashboard, analytics_attach_dataset, analytics_set_dashboard_relation, analytics_get_spec_format, analytics_check_spec, analytics_set_dashboard_spec, analytics_edit_component, analytics_preview_widget_query, analytics_run_widget_query, analytics_grant_dashboard_access, analytics_set_presence_config, etc.) for any Dynamo client/project. Covers the dashboard lifecycle (create, attach datasets, declare relations, author the spec, run/preview the engine, configure access, presence/branding, publication state), 12 creatable component types over 11 query sources, and the dashboard↔dataset↔form and authorization models (project entitlement, dashboard roles, access groups, inherited Forms roles, project-grain grants). For a zero-context agent building a production-quality dashboard.
 ---
 
 # analytics-builder — construir dashboards de alta calidad en Dynamo Analytics vía MCP (`analytics_*`)
@@ -90,7 +90,7 @@ de tu sesión, no la de un doc.**
 | Motor de datos | `analytics_preview_widget_query`, `analytics_run_widget_query`, `analytics_get_widget_drill_rows` | Cierran el lazo escribir → validar → **ejecutar**: verificás las cifras sin abrir el browser. |
 | Presencia | `analytics_set_presence_config`, `analytics_get_dashboard_presence_config`, `analytics_get_dashboard_presence_detail` | Única fuente `live` (sin drift) del producto. |
 | Branding | `analytics_get_dashboard_branding` | **Solo lectura.** El whitelabel es de la organización (ADR-0044); lo único editable por tablero es `spec.theme`. |
-| Acceso — lectura (8) | `analytics_list_dashboard_principals`, `analytics_list_dashboard_access_groups`, `analytics_list_dashboard_access_group_members`, `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_inherited_readers`, `analytics_list_project_dashboards_grants`, `analytics_list_project_member_candidates`, `analytics_list_project_dashboards_grantable_principals` | Las 8 exigen **administrar el acceso** (devuelven identidades de terceros). |
+| Acceso — lectura (8) | `analytics_list_dashboard_principals`, `analytics_list_dashboard_access_groups`, `analytics_list_dashboard_access_group_members`, `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_inherited_readers`, `analytics_list_project_dashboards_grants`, `analytics_list_project_member_candidates`, `analytics_list_project_dashboards_grantable_principals` | Las 8 devuelven identidades de terceros, pero **no comparten un solo gate** (`mcp/src/tools/access-read.ts`): `analytics_list_dashboard_access_groups`, `analytics_list_dashboard_access_group_members`, `analytics_list_project_dashboards_grants`, `analytics_list_project_member_candidates` y `analytics_list_project_dashboards_grantable_principals` exigen `analytics.can_admin_project_access` (gate de proyecto); `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_inherited_readers` y `analytics_list_dashboard_principals` exigen rol **admin del dashboard**. Un dashboard-admin que no es project/global-admin recibe `forbidden` en las 5 primeras. |
 | Acceso — escritura (15 tools) | `analytics_grant_dashboard_access`, `analytics_revoke_dashboard_access`, `analytics_invite_dashboard_by_email`, `analytics_grant_dashboard_group_access`, `analytics_revoke_dashboard_group_access`, `analytics_grant_dashboard_role_access`, `analytics_revoke_dashboard_role_access`, `analytics_grant_project_dashboards_access`, `analytics_revoke_project_dashboards_access`, `analytics_create_dashboard_access_group`, `analytics_update_dashboard_access_group`, `analytics_delete_dashboard_access_group`, `analytics_add_dashboard_access_group_member`, `analytics_remove_dashboard_access_group_member`, `analytics_set_dashboard_inherit_form_roles` | Ninguna puede otorgar `admin` salvo `grant_dashboard_access` (persona × dashboard). **Ojo con el reparto por módulo:** 12 viven en `mcp/src/tools/access-write.ts`, pero `grant_dashboard_access`, `revoke_dashboard_access` e `invite_dashboard_by_email` viven en `write.ts` y cuentan en las 16 write del desglose de arriba. |
 | Publicación (solo lectura) | `analytics_get_dashboard_publish_state`, `analytics_list_dashboard_affected_links`, `analytics_get_dashboard_link_audit` | Publicar/rotar/revocar **no tienen tool a propósito** — ver gaps. |
 | Consola de transacciones | `analytics_list_tx_scope`, `analytics_get_org_tx_summary`, `analytics_get_project_tx_summary` | Capa 1 del producto (ADR-0023): volumen, no tableros. |
@@ -598,9 +598,14 @@ filas (hoy diferido).
 
 Un KPI de conteo, spec completo más chico posible:
 
+> ⚠️ El JSON-Schema (ajv, `analytics_check_spec`) NO valida la coherencia
+> `spec_version`↔`components`: la enforcea la función SQL de escritura, que es
+> la autoridad. `"spec_version": "1.0"` con la clave `components` pasa `check_spec`
+> en verde y falla en `analytics_set_dashboard_spec` con `invalid_spec`.
+
 ```json
 {
-  "spec_version": "1.0",
+  "spec_version": "2.0",
   "grid": { "cols": 24, "row_height": 24, "margin": [20, 20] },
   "components": [
     {
@@ -813,10 +818,15 @@ analytics_delete_dashboard_spec({ dashboard_id })
 
 - `analytics_get_spec_format` es la tool de **discoverability**: su campo
   `schema` es lo que el archivo canónico tiene HOY **en tu ambiente**, no un
-  ideal. Los ejemplos `minimal` y `presence_replica` son `"1.0"` y válidos en
-  cualquier ambiente; `v11_*` y `v12_*` son **documentales** y pasan solo si tu
-  schema ya declara esas versiones en el enum. La forma de saberlo es correr
-  `analytics_check_spec` contra el mismo ejemplo.
+  ideal. ⚠️ Los ejemplos `minimal` y `presence_replica` que hoy empaqueta la
+  tool vienen en `"spec_version": "1.0"` con la clave `components` (drift del
+  repo — `mcp/src/tools/authoring.ts:606-620` y `:772-776` — la fuente canónica
+  `db/spec/examples/minimal.json` ya está en `"2.0"`): son inválidos para
+  escribir tal cual salen, por el mismo motivo de §3.3 — subí `spec_version` a
+  `"2.0"` antes de pasarlos a `set_dashboard_spec`. `v11_*` y `v12_*` son
+  **documentales** y pasan solo si tu schema ya declara esas versiones en el
+  enum. La forma de saberlo es correr `analytics_check_spec` contra el mismo
+  ejemplo.
 - `dry_run: true` en `set_dashboard_spec` corta después del ajv: **no reemplaza
   los invariantes server-side** (no hay RPC de dry-run real en este kernel). Un
   `dry_run` en 0 errores no garantiza que el write pase.

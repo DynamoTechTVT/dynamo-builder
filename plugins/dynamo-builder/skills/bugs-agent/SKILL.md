@@ -1,6 +1,6 @@
 ---
 name: bugs-agent
-description: Use when writing a new Claude Code skill that must be usable by anyone with zero context, or when reporting a DynamoForms bug to DynamoSupport via MCP so it flows correctly into the factory. Part 1 is the documentation standard for a SKILL.md — YAML frontmatter with an English "Use when" description, zero assumed context, verified literal examples, explicit gaps and anti-patterns — using the forms-builder skill as the canonical reference. Part 2 is the exact reporting path for a DynamoForms defect — the "Solicitud de Soporte" form (form_id 7ee5fffd-0322-44c1-9978-99813c796516) sent with forms_submit_private_response, which webhooks into the ops-dynamo intake endpoint, is classified by ops.intake_field_mappings, and auto-generates the factory chain for ticket_type bug or gap — plus the ops_add fallback with the minimum fields (epica, repo, ticket_type, active sprint_id, acceptance criteria) that keep a ticket from blocking, and the rule that an interactive (non-factory, non-ticket-bot) agent needs explicit authorization from Daniel before calling ops_add.
+description: Use when writing a Claude Code skill usable by anyone with zero context, or reporting a DynamoForms bug to DynamoSupport via MCP into the factory. Part 1: SKILL.md documentation standard — English "Use when" frontmatter description, zero assumed context, verified literal examples, explicit gaps/anti-patterns, forms-builder as canonical reference. Part 2: DynamoForms defect-reporting path — "Solicitud de Soporte" form (form_id 7ee5fffd-0322-44c1-9978-99813c796516) via forms_submit_private_response, webhooked to ops-dynamo's intake endpoint, classified by ops.intake_field_mappings, auto-generating the factory chain for ticket_type bug/gap — plus an ops_add fallback with minimum fields (epica, repo, ticket_type, active sprint_id, acceptance criteria) to keep a ticket unblocked, and the rule that a non-factory, non-ticket-bot agent needs Daniel's explicit authorization before calling it.
 ---
 
 # bugs-agent — documentar skills + reportar bugs de DynamoForms al factory
@@ -52,7 +52,7 @@ lado, en el mismo directorio, referenciados por ruta relativa.
 ```yaml
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) via its MCP tools (forms_create_form, forms_update_form, ...) for ANY Dynamo client/project — general and cross-client, not scoped to one customer's instance. Covers the full component catalog (~23 field types), the 4 intake typologies ... Use for a zero-context agent that needs to build a production-quality, well-integrated form end-to-end.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) via MCP tools (forms_create_form, forms_update_form, ...) for any Dynamo client/project. Covers the full component catalog (26 field types), the 4 intake typologies ... For a zero-context agent building a production-quality, well-integrated form end-to-end.
 ---
 ```
 
@@ -293,9 +293,13 @@ Y el texto bajo una clave que no está en el schema **se pierde en silencio**,
 no es una hipótesis: el RPC de submit inserta `response_data` tal cual (no
 valida claves), pero el trigger que arma el envelope del webhook **itera los
 componentes del schema del form**, no las claves de `response_data` — una
-clave huérfana queda guardada en `form_responses` y nunca viaja a ops. El
-mismo bucle excluye los tipos `image`/`file`/`signature`/`location`/`info_text`:
-por eso la evidencia y los adjuntos no van por `response_data`.
+clave huérfana queda guardada en `form_responses` y nunca viaja a ops. La
+evidencia y los adjuntos (`image_multiple`/`file_multiple` — el catálogo real
+es `image_single|image_multiple|file_single|file_multiple`, no `image`/`file`)
+no van por `response_data` porque **suben a Storage** (`forms_begin/finish_attachment_upload`)
+y viajan en `body.attachments` del envelope (`ui/server.mjs:3081`), no porque
+el bucle los filtre. Lo que el bucle sí excluye por `NOT IN (...)` es
+`signature`, `location` e `info_text`.
 
 ### La llamada
 
@@ -333,9 +337,9 @@ forms_submit_private_response({
   `forms_begin_attachment_upload` + `forms_finish_attachment_upload`
   (`forms_submit_attachment` solo para archivos triviales; su transporte es
   documentadamente no determinista). El lado ops linkea los adjuntos con URL
-  firmada en la nota del ticket *(diseño de
-  `docs/plans/intake-adjuntos-y-criterios.md`; si no ves los links en la
-  nota, poné la evidencia también como texto/URL dentro de la descripción)*.
+  firmada en la nota del ticket *(verificado en código: `ui/server.mjs:4549-4557`;
+  si por algún motivo no ves los links en la nota, poné la evidencia también
+  como texto/URL dentro de la descripción — fallback, no sustituto)*.
 
 ### Cómo se traduce tu elección de "Tipo" a comportamiento del factory
 

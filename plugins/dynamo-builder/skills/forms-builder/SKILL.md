@@ -1,12 +1,12 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) via its MCP tools (forms_create_form, forms_update_form, forms_set_form_pk, forms_set_form_mode, forms_create_shared_resource, forms_create_task_template, forms_set_form_consent_config, forms_set_form_analytics, etc.) for ANY Dynamo client/project — general and cross-client, not scoped to one customer's instance. Covers the full component catalog (26 field types), the 4 intake typologies (public form, private form, bulk upload, task template), and every ecosystem integration (shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF, attachments/storage, analytics, consent, form roles, blocking rules, conditional display, repeaters, offline). Systematizes ADR-20 "Dynamo Builder" (agentic discovery philosophy) and the 16 ADR-22 "Schema Maestro" rules as an actionable checklist. Use for a zero-context agent that needs to build a production-quality, well-integrated form end-to-end.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) via MCP tools (forms_create_form, forms_update_form, forms_set_form_pk, forms_set_form_mode, forms_create_shared_resource, forms_create_task_template, forms_set_form_consent_config, forms_set_form_analytics, etc.) for any Dynamo client/project. Covers the full component catalog (26 field types), the 4 intake typologies (public form, private form, bulk upload, task template), and every ecosystem integration (shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF, attachments/storage, analytics, consent, form roles, blocking rules, conditional display, repeaters, offline). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist. For a zero-context agent building a production-quality, well-integrated form end-to-end.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
 
 Playbook GENERAL, cross-cliente, para que un agente **sin ningún contexto previo** de
-este repo use las tools MCP `forms_*` (server `forms-dynamo`, gateway
+`forms-dynamo` use las tools MCP `forms_*` (server `forms-dynamo`, gateway
 `mcp.dynamotech.co`) para diseñar y construir formularios de alta calidad en
 DynamoForms — todos los tipos de componente, y su integración con el resto del
 ecosistema: recursos compartidos, plantillas de tarea, PK/modos, notificaciones,
@@ -14,12 +14,13 @@ PDF, storage/adjuntos, analytics, consentimiento y roles. Es la sistematización
 la filosofía de **ADR-20 "Dynamo Builder"** (builder agéntico, no determinístico) +
 las **16 reglas de ADR-22 "Schema Maestro"** (R1–R16), fuentes:
 `docs/clientes/adr-20-dynamo-builder.md` y `docs/clientes/adr-22-forms-schema.md`
-de este repo.
+de `forms-dynamo`.
 
 **Esta skill es de infraestructura compartida — cero contenido de un cliente
 puntual.** Cualquier caso de negocio (nombres de proyecto, ids de componente
-reales, reglas de un cliente específico) va en `docs/clientes/<cliente>/`, nunca
-acá. Los ejemplos de schema de este documento son genéricos e inventados.
+reales, reglas de un cliente específico) va en `docs/clientes/<cliente>/` de
+`forms-dynamo`, nunca acá. Los ejemplos de schema de este documento son
+genéricos e inventados.
 
 **Regla de oro si algo no calza:** cuando la forma exacta de un JSON no esté
 100% confirmada por estas fuentes, la salida segura es construir ese pedazo una
@@ -30,6 +31,14 @@ eso aplica.
 ---
 
 ## 0. Inventario de tools MCP `forms_*` (34 tools) + `dynamo_session_status`
+
+**34 es la superficie del gateway** (`mcp.dynamotech.co`); el paquete `forms-mcp`
+exporta 35 — la excluida es `forms_session_status`, que el gateway no sirve
+(`mcp-dynamo/packages/mcp-gateway/dist/manifest.js`). Si corrés el server local en
+stdio (no por gateway) la tenés disponible, y a diferencia de `dynamo_session_status`
+**sí recibe `project_id`** (`forms-dynamo/mcp/src/tools/write.ts:364`) — respondiendo
+justo la pregunta "¿tengo permiso en el proyecto X?" que el párrafo de abajo declara
+incontestable para quien entra por el gateway.
 
 Cargalas con `ToolSearch({query: "forms_", max_results: 40})` al empezar. Antes de
 escribir nada, `dynamo_session_status({})` te dice quién sos, en qué ambiente y qué
@@ -217,6 +226,7 @@ sin dejar datos huérfanos (ver R10/R11).
 | **Form público** (`is_public: true`) | `forms_submit_public_response` | Captura externa sin cuenta: encuestas, formularios de clientes/proveedores externos, landing de registro. Respuestas quedan `is_anonymous=true, user_id=NULL`. |
 | **Form privado** | `forms_submit_private_response` | Operación interna con control de acceso: el caller necesita ser global-admin, project-admin, o tener un rol que el form exige en `form_roles`. ⚠️ Sobre "form sin roles" hay una **inconsistencia real entre ENVIAR y VER** un form privado — no asumas que se comporta igual en ambos sentidos, ver el callout en §4.9. |
 | **Carga masiva (bulk upload)** | (UI/wizard — no hay tool MCP dedicada a bulk; para un lote vía agente el camino es `forms_submit_private_response` en loop con `skip_notifications: true`) | Migrar histórico de un sistema legado, o cargar en lote datos que ya existen en otro formato. Ver la lista EXACTA de tipos excluidos abajo. |
+| **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
 
 **Tipos excluidos de la carga masiva, lista exacta** (`extractProcessableFields`,
 `src/services/bulkUploadService.ts`): `signature`, `location`, `file_single`,
@@ -226,7 +236,6 @@ TODO componente con `hidden: true` y todo componente de un grupo `hidden`** — 
 solo los tipos de la lista. `biometric` y `qr` **no** están excluidos por código
 (aparecen como columna del template), lo que no los vuelve utilizables en la
 práctica para `biometric` (necesita cámara); para `qr` ver §3.13.
-| **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
 
 ---
 
@@ -655,7 +664,9 @@ para que el mismo form no dé una PK distinta en móvil.
 
 ### 3.1 Texto libre
 
-**`text`** — Texto Normal. `maxLength` 300. Input de una línea.
+**`text`** — Texto Normal. `maxLength` 300 por default del builder al agregar el
+componente (`FormBuilder.tsx:410-417`) — editable, no es un tope de plataforma.
+Input de una línea.
 ```json
 { "id": "comp-nombre-completo", "type": "text", "label": "Nombre completo", "required": true, "maxLength": 300, "placeholder": "Ej: Juana Pérez" }
 ```
@@ -669,7 +680,8 @@ para que el mismo form no dé una PK distinta en móvil.
 `inputMask` usa `L` = letra y `N` = número. `presetId` apunta a un preset del builder
 (o `"custom"`). Usalo en vez de validar a mano en un `conditional`.
 
-**`textarea`** — Texto Grande. `maxLength` 1000. Multilínea.
+**`textarea`** — Texto Grande. `maxLength` 1000 por default del builder
+(`FormBuilder.tsx:410-417`) — editable, no es un tope de plataforma. Multilínea.
 ```json
 { "id": "comp-observaciones", "type": "textarea", "label": "Observaciones", "required": false, "maxLength": 1000 }
 ```
@@ -1474,7 +1486,7 @@ traduce por vos.
 **Tool:** `forms_set_form_analytics(form_id, enabled)` — UPDATE directo al flag
 `forms.has_analytics`, sin RPC. Desactivar es inocuo y reversible: no borra
 dashboards ni datos ya calculados (eso lo dueña la app de Analytics, fuera de
-este repo).
+`forms-dynamo`).
 
 ### 4.8 Consentimiento
 
