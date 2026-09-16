@@ -1,8 +1,0 @@
-{
-  "name": "forms-builder",
-  "version": "0.1.0",
-  "description": "Playbook general y cross-cliente para diseñar y construir formularios de alta calidad en DynamoForms (forms-dynamo) vía sus tools MCP forms_*: catálogo completo de ~23 tipos de componente, las 4 tipologías de ingreso, y cada mecanismo de integración del ecosistema (recursos compartidos, plantillas de tarea, PK/modos, notificaciones, PDF, storage, analytics, consentimiento, roles, reglas de bloqueo). Sistematiza ADR-20 \"Dynamo Builder\" + las 16 reglas de ADR-22 \"Schema Maestro\". Provee /forms-builder.",
-  "author": {
-    "name": "Daniel Velez"
-  }
-}
