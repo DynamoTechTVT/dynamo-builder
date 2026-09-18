@@ -838,8 +838,14 @@ respuesta — tampoco es el control de acceso del form.
 **`auto_id`** — valor generado server-side al insertar la respuesta, según un
 patrón configurable. Readonly para el usuario; excluido de validación y de bulk
 upload (el server lo genera). Elegible como PK pero nunca dispara la dedup (es
-siempre único). No se hereda en task templates (cada respuesta nueva obtiene su
-propio id).
+siempre único).
+
+**Herencia en task templates** [verificado en PROD 2026-09-18, forms-dynamo #923/#926]:
+un `auto_id` del form ORIGEN se puede heredar a un campo `text` o `info_text` del
+DESTINO — copia el valor ya generado (ej. `EXP-2026-0004`), típicamente protegido
+(`isEditable: false`). **No** se hereda a otro `auto_id`: el destino genera su
+propio consecutivo. Tampoco sirve como destino un `number` (el valor tiene prefijo y
+guiones). Antes de ese cambio la UI y el pre-vuelo del MCP lo excluían como origen.
 ```json
 {
   "id": "comp-numero-expediente", "type": "auto_id", "label": "Número de expediente", "required": false,
@@ -898,6 +904,9 @@ Tokens de `pattern`: `{SEQ}`, `{YYYY}`/`{YY}`, `{MM}`, `{DD}`.
 `datediff` cada `value` estático es una fecha ISO `YYYY-MM-DD`; para `timediff`,
 `HH:MM` 24h. `diffUnit` (`days | hours | minutes`, default `days`/`hours` según
 operación) fija la unidad del resultado de `datediff`/`timediff`.
+**Signo:** `datediff(a, b) = b − a` [verificado en PROD 2026-09-17]: con
+`a = fecha límite` y `b = fecha de cierre`, un cierre 1 día tarde da `1`. Si un
+operando está vacío, el resultado queda `""` (no `0`).
 `displayFormat: 'currency'` reusa el `currencyConfig` del mismo componente para
 mostrar el resultado formateado (el storage siempre queda crudo/canónico).
 
@@ -1119,6 +1128,8 @@ interface FormGroup {
   hidden?: boolean; hiddenOnMobile?: boolean;
   // MISMO shape que el de un componente: forma legacy de 1 condición
   // { controlledBy, showWhen, value } o forma multi { conditions[], conditionsLogic }.
+  // conditionsLogic acepta "AND" | "OR" (OR verificado en PROD: "visible si estado
+  // = A o estado = B" con dos conditions sobre el mismo controlador).
   // `showWhen` acepta los 10 operadores de la tabla de §3.9, no solo equals/not-equals.
   conditionalDisplay?: ConditionalDisplayConfig;
   isRepeater?: boolean;
@@ -1296,6 +1307,60 @@ template** — la RPC prende `app.bulk_skip_tasks` y el trigger
 `create_tasks_on_form_response` hace early-return (§0). Es lo correcto para una
 migración (no querés inundar de tareas un histórico), pero vuelve inútil cualquier
 envío de prueba que quiera verificar la cadena: para eso, envío sin el flag.
+
+#### Cuándo se crea (y cuándo NO) una tarea — `one_task_per_response`
+
+[verificado en PROD 2026-09-17/18, forms-dynamo #924]
+- **Por defecto (`one_task_per_response: false`):** si ya existe una tarea
+  **Pendiente de ESA plantilla para el mismo remitente** (quien envía el form
+  origen), una respuesta nueva **no crea otra**, sin error visible. No bloquea a
+  otras plantillas del mismo form origen. Síntoma típico: todas las pruebas las
+  envía el mismo usuario y "de repente" dejan de salir tareas.
+- **Activado (`true`):** cada respuesta que cumple los filtros crea su propia
+  tarea, aunque el remitente ya tenga otra Pendiente; reprocesar la MISMA respuesta
+  sigue dando una sola tarea. Es lo que necesita cualquier flujo donde un mismo
+  responsable acumula ítems de varias respuestas (ej. ítems de varias actas o solicitudes).
+- **Dónde se activa:** en la UI, pestaña General del modal ("Crear una tarea por
+  cada respuesta"). `forms_list_task_templates` ya lo devuelve, pero
+  `forms_create_task_template` / `forms_update_task_template` **todavía no lo
+  aceptan** [gap al 2026-09-18, ops #3886: el cambio de `mcp/src` no quedó publicado
+  en forms-mcp 1.19.0]. Mientras tanto: crear por MCP y activar el interruptor en la UI.
+
+#### Tipos compatibles en `inheritance_mapping` (origen → destino)
+
+[verificado en la UI y el pre-vuelo, PROD 2026-09-17/18]
+
+| Origen | Destino que funciona | Notas |
+|---|---|---|
+| `select` | `select`, `text` | `text` guarda el value, no el label |
+| `radio`, `date`, `textarea`, `user`, `role` | el mismo tipo | |
+| `info_text` | `info_text` | **Se recalcula** en el destino con su `dynamicContent`: hay que heredar también el campo del que depende su `dynamicFilter` (ej. la sede para la zona), o sale "Sin datos" |
+| `info_text` | `text` | ❌ no compatible |
+| `auto_id` | `text`, `info_text` | ver §3.7; nunca a `auto_id` |
+
+La herencia se resuelve **al abrir la tarea**, no al crearla: el valor heredado
+aparece en `response_data` recién cuando la tarea se responde.
+
+#### Quién puede responder la tarea
+
+- Asignada a un **usuario** (`static` o `dynamic kind:"user"`): **solo ese usuario**.
+  Un global-admin tampoco puede ("No tienes permiso para diligenciar esta tarea"),
+  ni por la UI ni por `forms_submit_task_response` (la RPC valida el assignee).
+  Para probar la cadena sin la persona asignada, usá asignación por rol o una
+  respuesta directa al form destino.
+- Asignada a un **rol** (pool): cualquier miembro con ese rol; al responderla,
+  `assigned_to` pasa a ser quien la tomó y `assigned_role_id` se conserva.
+- El campo `user` como selector solo lista miembros del proyecto que **no** son
+  global-admin.
+
+#### Labels repetidos: el editor de plantillas solo muestra el label
+
+En los selectores de la plantilla (campo usuario/rol de Asignación, Campo Origen de
+Herencia, Campo de Filtros) se ve el **label** (y el tipo), nunca el id ni el grupo.
+Si el form origen repite labels — p. ej. N "espacios" numerados
+`comp-c{k}-responsable` todos con label "Responsable" — la lista muestra N
+"Responsable" indistinguibles. Poné el índice en el label (`Responsable (C1)`…);
+cambiar el label no toca los ids ni las respuestas guardadas.
 
 Editar: `forms_update_task_template(template_id, patch)` — semántica PATCH, un patch
 vacío se rechaza, `project_id` no es editable (mover de proyecto es cambio de
