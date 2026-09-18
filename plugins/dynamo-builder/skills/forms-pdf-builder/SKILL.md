@@ -38,7 +38,7 @@ Todo formulario nace con **"PDF estándar"** (genérica, Default). **Nueva plant
 | Tipo | Qué hace | Úsalo cuando | Límites observados |
 |---|---|---|---|
 | **Genérica** | Layout automático con el contenido del formulario. Permite elegir qué campos mostrar (`field_visibility`). | Basta un comprobante limpio, sin formato del cliente | Tamaño **A4**. Cabecera y pie con el logo del proyecto. **Un campo por renglón** (etiqueta encima, valor debajo). Sin tablas. En el Preview los grupos condicionales salen todos (un formulario con 15 "espacios" dio 9 páginas). Un `info_text` sale con su Markdown crudo (`*(texto)*`). |
-| **Overlay** | Se sube un **PDF base** (hasta 10 MB) y encima se "pintan" valores en posiciones fijas | Hay que reproducir un formato del cliente (membrete, tabla, firmas) | Posiciones fijas. El PDF base define cuántas páginas hay. Solo texto e imagen. |
+| **Overlay** | Se sube un **PDF base** (hasta 10 MB) y encima se "pintan" valores en posiciones fijas | Hay que reproducir un formato del cliente (membrete, tabla, firmas) | Posiciones fijas. Todas las páginas del base salen siempre. Solo texto e imagen, sin negrita. Hoy imprime values crudos en selects, radios y users (§2.3). |
 
 Pendiente de verificar: si la genérica, con una respuesta **real**, oculta los grupos no visibles.
 
@@ -70,88 +70,117 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 {
   "version": 1,
   "overlays": [
-    {
-      "id": "6d3ca4ac",
-      "type": "text",
-      "page": 1,
-      "x": 52,
-      "y": 753,
+    { "id": "t1", "type": "text", "page": 1, "x": 54, "y": 646,
       "value": { "source": "field", "fieldId": "comp-numero" },
-      "fontSize": 12,
-      "color": "#000000",
-      "repeater": { "groupId": "group-items", "offsetX": 0, "offsetY": -20, "offsetPage": 0 }
-    }
+      "fontSize": 9.5, "color": "#222222", "maxWidth": 200, "maxCharsPerLine": 40 },
+    { "id": "t2", "type": "text", "page": 1, "x": 54, "y": 700,
+      "value": { "source": "literal", "value": "Texto fijo" }, "fontSize": 12, "color": "#144D85" },
+    { "id": "t3", "type": "text", "page": 1, "x": 300, "y": 700,
+      "value": { "source": "submitter", "attr": "name" }, "fontSize": 10, "color": "#222222" },
+    { "id": "t4", "type": "text", "page": 1, "x": 58, "y": 471,
+      "value": { "source": "field", "fieldId": "comp-item-nombre" }, "fontSize": 8.5, "color": "#222222",
+      "repeater": { "groupId": "group-items", "offsetX": 0, "offsetY": -15, "offsetPage": 0, "maxInstances": 12 } },
+    { "id": "i1", "type": "image", "page": 3, "x": 84, "y": 120,
+      "value": { "source": "attachment", "fieldId": "comp-firma" }, "width": 150, "height": 50 }
   ]
 }
 ```
 
-- `repeater` es opcional. Sin él, el overlay se pinta una sola vez.
-- `offsetY` negativo baja la siguiente instancia, por el origen abajo-izquierda.
+| Pieza | Clave | Nota |
+|---|---|---|
+| Campo del formulario | `value: { source: "field", fieldId }` | |
+| Texto fijo | `value: { source: "literal", value }` | |
+| Remitente | `value: { source: "submitter", attr: "name" }` | Nombre de quien envió |
+| Imagen (firma o foto) | `type: "image"`, `value: { source: "attachment", fieldId }`, `width`, `height` | **Firma verificada**: se pinta escalada a la caja |
+| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea |
+| Repetidor | `repeater: { groupId, offsetX, offsetY, offsetPage, maxInstances? }` | "Inicio" = 1 es el default y **no se guarda**. La clave para otro inicio no se leyó |
+| Coordenadas | `x`, `y` en pt | **Origen abajo-izquierda**; `y` es la **línea base** del texto y la **esquina inferior** de la imagen |
 
-**Pendiente de leer del editor** (constrúyelo una vez en la UI y copia el JSON; no adivines la clave):
-- claves de *Ancho máx* y *Caracteres por línea*;
-- *Inicio* y *Máx instancias* dentro de `repeater`;
-- `value` para *Texto fijo*, *Remitente*, *Fecha de envío*, *Adjunto* y *Ubicación*;
-- shape de `type: "image"` (tamaño y ajuste).
+Sin leer todavía: `value` de *Fecha de envío*, *Adjunto* (en texto) y *Ubicación*, y la clave de "Inicio" distinto de 1.
 
-### 2.3 Qué imprime cada tipo de campo
+### 2.3 Qué imprime cada tipo de campo `[verificado con una respuesta real, 2026-09-18]`
 
-**Pendiente de verificar con una respuesta real** (el Preview usa datos ficticios):
-- si un `select` de maestro imprime el **value** (ej. un NIT o un id) o el **label**;
-- si un `user` o `role` imprime el uuid o el nombre;
-- cómo se ve un `date`;
-- si `signature` e `image_*` se pintan con overlay **Imagen**.
+| Tipo | Imprime hoy | Nota |
+|---|---|---|
+| `text`, `textarea`, `auto_id`, `time` | El valor | ✅ |
+| `info_text` visible | El texto persistido (ej. un dato del maestro) | ✅ Sirve para mostrar un label resuelto |
+| `conditional` / `calculation` ocultos | Su valor | ✅ Persisten ocultos (`forms-builder` R14) |
+| `select` (estático o `shared_resource`) | El **value**: NIT, id, cédula | ❌ No el label. Gap ops **#3982** |
+| `radio` / `checkbox` | El **value** (`OPERATIVA`) | ❌ Gap #3982 |
+| `user` | El **uuid** | ❌ Sin contorno desde el formulario. Gap #3982 |
+| `role` | El id (inferido, no probado) | Gap #3982 |
+| `date` | ISO `2026-09-18` | ❌ No respeta `dateFormat`. Gap #3982 |
+| `signature` | La imagen, con overlay `image` | ✅ |
+| Remitente (`submitter`) | Nombre del usuario | ✅ |
 
-Hasta verificarlo, un dato que el PDF deba mostrar legible conviene tenerlo también como `info_text` **visible** en el formulario (se persiste, `forms-builder` R14) con el label resuelto desde el maestro.
+Mientras no salga #3982:
+- Para un `select` de maestro: `info_text` **visible** con el label resuelto por `dynamicContent`, e imprimir ese.
+- Para `radio`: usar values legibles ("Operativa") en formularios nuevos. Cambiarlos en uno con respuestas rompe filtros y datos.
+- Para `user`: no hay contorno.
+
+**Nombre del archivo adjunto:** hoy llega como `<response_id>.pdf`. No es configurable (gap ops **#3988**).
 
 ---
 
 ## 3. Mapear el formulario a un PDF de posiciones fijas
 
+**Regla central:** el PDF base se imprime **completo siempre**. El overlay no oculta nada del base, pero un overlay cuyo valor está vacío no pinta nada. Para que lo **no usado no se vea** (filas de tabla, espacios, bloques), todo lo repetible debe salir del overlay, no del base.
+
 | Estructura del formulario | Cómo llevarla al overlay |
 |---|---|
-| Campo suelto | Un overlay, con su etiqueta impresa en el base |
-| **Repetidor** (1–N filas) | Un overlay por columna, con `repeater.groupId` y ΔY = alto de fila. Límite = filas que caben (Máx instancias). Si hay más, ΔPág hacia una página de continuación del base |
-| **"Espacios" numerados** (grupos `group-c1…cN`, no repetidores) | Un overlay por campo y por espacio. Los espacios vacíos deberían quedar en blanco (verificar) |
-| Texto largo (`textarea`) | Ancho máx o caracteres por línea **y** un alto reservado en el base. El overlay **no empuja** lo que está debajo: si el texto excede la caja, se superpone. Limita `maxLength` en el formulario según la caja |
-| Firmas y fotos | Overlay **Imagen** (verificar el shape) |
-| Remitente y fecha de envío | Fuentes nativas; no hacen falta campos extra |
+| Campo suelto | Etiqueta impresa en el base + un overlay de valor |
+| **Repetidor** (1–N filas) | En el base: solo la barra de sección y el encabezado de columnas, **sin franjas, grilla ni números**. Un overlay por columna con `repeater` (ΔY = alto de fila, `maxInstances` = filas que caben) |
+| Repetidor con campos **condicionales por fila** (ej. "interno" → select; "externo" → texto) | Dos overlays en la misma celda, uno por campo; en cada fila solo uno tiene valor. ⚠️ En una prueba no se pintó la fila 2 de un campo cuyo array era `[null, "valor"]`. Verifica con 2+ filas mixtas antes de confiar |
+| **"Espacios" numerados** (grupos `group-c1…cN`, no repetidores) | Un overlay por campo y espacio. Si está vacío no pinta, así que la fila no se ve. Para la columna "#": un `conditional` oculto por espacio (`"k"` si el campo principal no está vacío; `""` si no) e imprimir ese, en vez de números fijos en el base |
+| Texto largo (`textarea`) | `maxCharsPerLine` + alto reservado. El overlay **no empuja** lo de abajo: si se pasa, se superpone. Ajusta el `maxLength` del formulario a la caja (≈ caracteres por línea × líneas) |
+| Firmas | Overlay `image` con caja fija |
+| Más filas de las que caben | Otra página del base con ΔPág, o limitar el repetidor (`repeaterMax`). Cada página del base sale siempre, aunque quede vacía: prefiere **limitar** antes que tener una página de continuación |
+
+**Capacidad de referencia** (Helvetica, que es la fuente del overlay): ~4,6 pt por carácter a 9 pt. Ancho útil de carta con márgenes de 54 pt ≈ 504 pt ≈ 108 caracteres por línea a 9 pt. Interlineado ≈ 1,2 × tamaño.
 
 ---
 
 ## 4. Preparar el PDF base
 
-1. Parte del **formato real del cliente** (Word o PDF) y de su **manual de marca**. Si el formato y el manual discrepan (ej. un azul distinto), pregunta cuál manda.
-2. Tamaño de página del formato del cliente (carta: 612 × 792 pt). Si hay membrete de página completa, úsalo como fondo de **todas** las páginas.
-3. Imprime en el base todo lo estático, con la tipografía y los colores de marca: título, código y versión, etiquetas ("Fecha:", "Tema:"…), barras de sección, encabezados y grilla de tablas, cajas de firma.
-4. Deja cajas vacías medidas en pt. Esas medidas son las X/Y del JSON.
-5. Genera las páginas necesarias según los máximos del formulario (filas de repetidores, espacios). Un solo archivo PDF de ≤ 10 MB.
-6. Si la fuente de marca no tiene licencia de uso (ej. versiones *Trial*), usa una sustituta y dilo.
+1. Parte del **formato real del cliente** (Word o PDF) y de su **manual de marca**. Si discrepan (ej. un azul distinto), pregunta cuál manda.
+2. Tamaño de página del formato del cliente (carta: 612 × 792 pt). Si hay membrete de página completa (imagen), úsalo de fondo en **todas** las páginas.
+3. Imprime en el base lo estático: título, código y versión, etiquetas ("Fecha:"), barras de sección y encabezados de columnas, con la tipografía y los colores de marca. El overlay **no tiene negrita ni fuente propia**; lo que necesite estilo va en el base.
+4. **Genera el base y el JSON con un script desde una sola definición de layout.** Así las X/Y del base y del JSON no se desalinean. Un generador en Python con `pymupdf` (fuentes TTF locales, `insert_image` para el membrete) puede escribir en la misma corrida:
+   - el PDF base;
+   - el JSON de overlays (convirtiendo `y` a origen abajo-izquierda);
+   - un **preview local** que simule el overlay con datos de ejemplo.
+5. Un solo PDF de ≤ 10 MB.
+6. Si la fuente de marca no tiene licencia (ej. versiones *Trial*), usa una sustituta y dilo.
 
 ---
 
 ## 5. Playbook
 
 1. Lee el schema del formulario (`forms_get_form`) y lista qué va en el PDF, con ids y tipos.
-2. Lee el formato del cliente y fija con el responsable qué manda (formato vs. manual) y de dónde sale cada dato.
+2. Lee el formato del cliente y fija con el responsable qué manda y de dónde sale cada dato (ej. "Elaborada por" = qué campo).
 3. Elige el tipo: genérica si basta; overlay si hay que reproducir el formato.
-4. Arma el PDF base (§4) con las cajas medidas.
-5. En la UI: *Plantillas PDF → Nueva plantilla → Overlay* → nombre → sube el base.
-6. Crea **un overlay de cada tipo que vayas a usar** y copia el JSON para confirmar las claves (§2.2 pendientes).
-7. Escribe el JSON completo y pégalo en *Ver / editar JSON manualmente* → **Aplicar**.
-8. **Preview** y ajusta posiciones.
-9. **Guardar** en la barra superior del formulario. Si no, se pierde todo.
-10. Si es la que deben usar las notificaciones, márcala Default o asígnala en la notificación (UI).
-11. Envía una **respuesta real** con valores extremos (máximo de filas, textos largos) y revisa el PDF adjunto. Si no llega: `forms_list_notifications(... include_logs: true)` → `pdf_generation_status`.
-12. Avisa lo que queda manual.
+4. Diseña con el generador (§4) y muestra el **preview local** al responsable **antes** de tocar Dynamo.
+5. Ajusta el formulario a lo que el PDF exige, con aprobación y registrándolo:
+   - `maxLength` según la caja;
+   - `repeaterMax` según las filas;
+   - `conditional` ocultos de numeración;
+   - `info_text` visibles para labels.
+6. En la UI: *Plantillas PDF → Nueva plantilla → Overlay* → nombre → sube el base.
+7. Pega el JSON en *Ver / editar JSON manualmente* → **Aplicar** → **Guardar** del formulario.
+8. Crea (UI) o reutiliza una notificación con *Adjunta PDF* y esa plantilla; `forms_list_custom_notifications` muestra `include_pdf` y `pdf_template_id`.
+9. Envía una **respuesta real** con valores extremos (máximo de filas, textos al límite, filas mixtas) y revisa el PDF adjunto.
+   - Si no llega: `forms_list_notifications({ project_id, include_logs: true })` → `pdf_generation_status`.
+10. Reporta por DynamoSupport (skill `bugs-agent`) lo que el motor no hace. No lo tapes con contornos silenciosos.
 
 ---
 
 ## 6. Anti-patrones
 
-- **Confiar en el Preview como prueba final:** usa datos ficticios y no muestra ni el value real de los selects ni la longitud real de los textos.
-- **Cerrar el editor sin "Guardar" del formulario:** la plantilla y el PDF base quedan solo en memoria.
-- **Poner títulos y etiquetas como overlays de texto fijo:** sin negrita ni fuente propia se ven planos. Van en el base.
-- **Diseñar el base sin límite de caracteres en el formulario:** un `textarea` sin tope termina encima de la sección siguiente.
-- **Usar la genérica para "cumplir" un formato de cliente:** no hace tablas ni respeta su membrete.
-- **Buscar una tool MCP para plantillas PDF:** no existe. Tampoco para crear notificaciones.
+- **Confiar en el Preview de la UI:** usa datos ficticios ("Opción seleccionada"), no muestra el value real de los selects ni la longitud real de los textos. La prueba es una notificación real.
+- **Imprimir filas, números o grilla en el base para un repetidor:** salen siempre, aunque el formulario tenga 1 fila.
+- **Cerrar sin "Guardar" del formulario:** la plantilla y el base quedan solo en memoria.
+- **Poner títulos y etiquetas como overlays de texto fijo:** sin negrita ni fuente propia se ven planos.
+- **Dejar `textarea` sin `maxLength` acorde a la caja:** el texto termina encima de la sección siguiente. Ojo: en una prueba se guardó un texto de ~2.600 caracteres en un campo con `maxLength: 150`. Verifica que el límite se cumpla.
+- **Asumir que un select imprime su label:** hoy imprime el value (§2.3).
+- **Usar la genérica para "cumplir" un formato de cliente:** A4, un campo por renglón, sin tablas.
+- **Buscar una tool MCP para plantillas PDF o para crear notificaciones:** no existen.
