@@ -1,6 +1,6 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "dynamo-claude-plugins",
+  "name": "dynamo-builder",
   "description": "Marketplace del equipo Dynamo — plugins de Claude Code compartidos, skills reusables a través de los repos de la organización",
   "owner": {
     "name": "Dynamo Tech"
