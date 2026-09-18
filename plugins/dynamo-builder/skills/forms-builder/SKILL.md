@@ -487,7 +487,7 @@ terminado hasta tener las CUATRO piezas:
 | 1 | **Principal** | El form de alta/edición — `forms_create_form` |
 | 2 | **PK** | `forms_set_form_pk(form_id, pk_field_id)` — el componente cuyo valor identifica la fila |
 | 3 | **Prefill** | `forms_set_form_pk(form_id, pk_field_id, pk_prefill_enabled: true)` — editar en vez de duplicar |
-| 4 | **Baja + reactivación** | Dos forms nuevos con `forms_set_form_mode(form_id, "deactivation" \| "activation", { targetFormId: <principal>, pkFieldId: <selector propio> })` |
+| 4 | **Baja + reactivación** | Dos forms nuevos con `forms_set_form_mode(form_id, "deactivation" \| "activation", { targetFormId: <principal>, pkFieldId: <selector propio> })`. El de reactivación muestra una lista nativa que ignora su schema — ver §4.3.1 para que esa lista sea legible |
 
 Reglas derivadas:
 
@@ -568,6 +568,13 @@ datos quedan correctos en `form_responses` y el maestro sigue con el valor viejo
 `sync_shared_resources_on_reactivate`, **AFTER UPDATE OF `is_active`** — reactivar una
 respuesta dada de baja la devuelve a la tabla dinámica del maestro. Es el único UPDATE
 que sincroniza; **no** cubre cambios de `response_data`.
+
+**La baja también se refleja (verificado en PROD, 2026-09-16):** tras
+`forms_deactivate_responses` (o un form `deactivation`) la fila **sale** de TODOS los
+shared_resources del form (comprobado con `forms_check_shared_resource_values`: el valor
+pasa a `exists:false`). Y como el prefill por PK hace baja de la respuesta vieja +
+inserción de la nueva, **reenviar con la misma PK sí actualiza el maestro** — es la vía
+por MCP para corregir filas existentes sin repoblar desde la UI.
 
 **Regla:** todo backfill sobre filas ya cargadas se cierra **repoblando el
 maestro** (hoy solo desde la UI, y solo si el guardado dispara un delta real de
@@ -1390,6 +1397,54 @@ fila no se toca devuelven `{ updated: false, note }` en vez de fallar — **leé
 no existe, RLS no te deja escribirlo, o (en `forms_set_form_pk`) el `pk_field_id` no
 es un componente del schema. Para limpiar: `pk_field_id: null` quita la PK,
 `form_mode_config: null` acompaña la vuelta a `"standard"`.
+
+#### 4.3.1 El form `activation` NO usa su schema: muestra una lista nativa — [verificado en PROD, 2026-09-16]
+
+Observado en UI y verificado por MCP (proyecto ACCIONE; revisión de solo lectura en ESM):
+
+- **El schema del form de reactivación no se renderiza para elegir el registro.** La UI
+  muestra una lista propia ("Selecciona los registros dados de baja que quieres
+  reactivar"): buscador "por clave o contenido", casillas, "Seleccionar todos" y botón
+  "Dar de Alta (N)". Un `select` sobre el shared_resource del maestro en ese form **no se
+  usa** — y no podría ofrecer el registro: la baja lo saca del recurso (ver nota en R13).
+  El `pkFieldId` igual es obligatorio (R10); un componente simple (`text`) alcanza.
+- **Qué lista:** las respuestas **inactivas** del `targetFormId`, **una por
+  `logical_pk_value`** (la más reciente). Se **ocultan** las PK que tienen una respuesta
+  activa (así no aparecen las copias que deja el prefill al editar) y **no aparecen** las
+  respuestas con `logical_pk_value` null (p.ej. cargas masivas hechas antes de setear la PK).
+- **Qué muestra cada ítem:** título = `logical_pk_value`; subtítulo = los **2 primeros
+  valores no-PK de `response_data` en orden de claves JSONB** (clave más corta primero;
+  a igual largo, orden byte a byte). NO usa labels ni columnas. Un maestro con ids
+  `comp-<timestamp>` puede terminar mostrando RH, un día, un UUID de `user` o el texto de
+  un `info_text` en vez del nombre.
+- **"Dar de Alta (N)" reactiva todo lo marcado de una vez.** Un clic en "Seleccionar
+  todos" o una casilla de más reactiva registros que no se querían (pasó en PROD con un
+  registro de prueba). Verificá por MCP después de cada reactivación masiva.
+
+**Patrón — subtítulo legible (`comp-a` / `comp-b`).** En el form principal del maestro
+agregá dos componentes ocultos con ids cortos (6 caracteres, quedan primeros en JSONB):
+
+```json
+{ "id": "comp-a", "type": "conditional", "label": "Interno — nombre (resumen para reactivación)",
+  "hidden": true, "required": false,
+  "conditional": {
+    "branches": [{ "id": "branch-a", "condition": { "fieldId": "comp-nombre", "operator": "not-empty", "compareValue": "" },
+                   "value": { "type": "field", "fieldId": "comp-nombre" } }],
+    "defaultValue": { "type": "static", "staticValue": "" }, "outputType": "string" } }
+```
+
+`comp-b` igual, copiando el segundo dato útil (razón social, cargo, contacto). Si el dato
+viene de un lookup y no de un campo del form, `comp-b` tiene que ser un `info_text`
+**visible** (un `info_text` oculto no persiste — R14). Solo aplica a respuestas nuevas o
+reenviadas: las existentes se reenvían con la misma PK (prefill = baja de la vieja +
+inserción nueva) para que tomen los campos.
+
+**Patrón — marcar registros que nunca deben reactivarse** (p.ej. IDs reemplazados en una
+migración; no hay borrado físico por MCP): por cada PK vieja enviá una respuesta con esa
+misma PK y `comp-a` = "⚠ ID ANTIGUO - NO REACTIVAR", `comp-b` = "Usar ID <nuevo>", sin los
+campos que la harían aparecer en filtros de consumidores (p.ej. el id del padre vacío), y
+dala de baja enseguida (`forms_deactivate_responses`). Como la lista muestra la más
+reciente por PK, queda solo el aviso.
 
 ### 4.4 Notificaciones
 
