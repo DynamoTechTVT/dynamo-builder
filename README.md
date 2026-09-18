@@ -1,4 +1,4 @@
-# dynamo-claude-plugins
+# dynamo-builder
 
 Marketplace de plugins de [Claude Code](https://claude.com/claude-code) del equipo
 Dynamo — skills reusables a través de los repos de la organización, instalables por
@@ -7,9 +7,15 @@ cualquiera con acceso a este repo.
 ## Instalar un plugin
 
 ```bash
-claude plugin marketplace add DynamoTechTVT/dynamo-claude-plugins
-claude plugin install dynamo-builder@dynamo-claude-plugins
+claude plugin marketplace add git@github.com-dynamo:DynamoTechTVT/dynamo-builder.git
+claude plugin install dynamo-builder@dynamo-builder
 ```
+
+> **Registrar por SSH, no por HTTPS.** El repo es privado: la forma corta
+> `claude plugin marketplace add DynamoTechTVT/dynamo-builder` registra la URL HTTPS y después
+> `marketplace update` falla con `Repository not found`, porque el CLI corre git fuera de
+> `~/dev/Dynamo/**` y el credential helper por carpeta no resuelve. `github.com-dynamo` es el
+> alias SSH de la cuenta Dynamo en `~/.ssh/config`; si tu alias es otro, usá el tuyo.
 
 Reiniciá Claude Code (o corré `/doctor` para confirmar) y listo — las 4 skills quedan
 disponibles en cualquier sesión, invocables por su slash command (`/forms-builder`,
@@ -28,8 +34,8 @@ cuando el pedido calza con su descripción.
 ## Actualizar un plugin ya instalado
 
 ```bash
-claude plugin marketplace update dynamo-claude-plugins
-claude plugin update dynamo-builder@dynamo-claude-plugins
+claude plugin marketplace update dynamo-builder
+claude plugin update dynamo-builder@dynamo-builder
 ```
 
 ## Agregar un plugin nuevo a este marketplace
