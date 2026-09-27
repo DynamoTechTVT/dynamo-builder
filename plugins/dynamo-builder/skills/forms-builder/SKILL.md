@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) via MCP tools (forms_create_form, forms_update_form, forms_set_form_pk, forms_set_form_mode, forms_create_shared_resource, forms_create_task_template, forms_set_form_consent_config, forms_set_form_analytics, etc.) for any Dynamo client/project. Covers the full component catalog (26 field types), the 4 intake typologies (public form, private form, bulk upload, task template), and every ecosystem integration (shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF, attachments/storage, analytics, consent, form roles, blocking rules, conditional display, repeaters, offline). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist. For a zero-context agent building a production-quality, well-integrated form end-to-end.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) via MCP tools (forms_create_form, forms_update_form, forms_set_form_pk, forms_set_form_mode, forms_create_shared_resource, forms_create_task_template, forms_set_form_consent_config, forms_set_form_analytics, etc.) for any Dynamo client/project. Covers the full component catalog (27 field types), the 4 intake typologies (public form, private form, bulk upload, task template), and every ecosystem integration (shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF, attachments/storage, analytics, consent, form roles, blocking rules, conditional display, repeaters, offline). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist. For a zero-context agent building a production-quality, well-integrated form end-to-end.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -236,6 +236,17 @@ TODO componente con `hidden: true` y todo componente de un grupo `hidden`** — 
 solo los tipos de la lista. `biometric` y `qr` **no** están excluidos por código
 (aparecen como columna del template), lo que no los vuelve utilizables en la
 práctica para `biometric` (necesita cámara); para `qr` ver §3.13.
+
+> **[gap abierto, ops #5865]** `age` está excluido de la **validación** de las
+> filas de un CSV ya subido (`src/utils/bulkUploadValidation.ts`), igual que
+> `calculation`. Pero **no** está en el `excludedTypes` de
+> `extractProcessableFields` (`src/services/bulkUploadService.ts`), así que la
+> plantilla CSV descargable **sí genera una columna** para un campo `age`. Esa
+> columna es un bug conocido, no una feature: lo que se escriba ahí se descarta,
+> el servidor recalcula la edad al guardar. Atajo práctico: marcar el `age` como
+> `hidden: true` lo excluye igual de la plantilla, porque esta sección ya excluye
+> todo componente `hidden` — y `age` persiste estando oculto (R14), así que no se
+> pierde el dato.
 
 ---
 
@@ -592,8 +603,9 @@ La plataforma borra del `response_data` los `info_text` ocultos al enviar
 como columna de un maestro, la columna queda vacía para siempre — sin ningún error:
 el lookup que filtre por ella simplemente devuelve 0 filas.
 
-Tipos que SÍ persisten estando ocultos: **`conditional` y `calculation`** (el
-renderer los marca como auto-calculados y les ignora el `hidden`).
+Tipos que SÍ persisten estando ocultos: **`conditional`, `calculation` y `age`**
+(el renderer los marca como auto-calculados y les ignora el `hidden`,
+`conditionalDisplayUtils.ts:303`).
 
 **Regla:** un campo interno que alimenta una columna de maestro se modela como
 `conditional` (o `calculation` si es numérico), nunca como `info_text` oculto.
@@ -645,7 +657,7 @@ string plano.
 
 ## 3. Catálogo de tipos de componente
 
-**Los 26 tipos, lista cerrada** (`src/types/formComponentTypes.ts`,
+**Los 27 tipos, lista cerrada** (`src/types/formComponentTypes.ts`,
 `FORM_COMPONENT_TYPES` — es la fuente única, con un guard de consistencia en CI que
 valida los 4 sitios que la consumen):
 
@@ -654,7 +666,7 @@ text  textarea  number  currency  date  time  email  phone
 select  radio  checkbox
 image_single  image_multiple  file_single  file_multiple
 signature  location  biometric  qr
-info_text  calculation  conditional  link_required  auto_id  user  role
+info_text  calculation  conditional  link_required  auto_id  user  role  age
 ```
 
 Cualquier `type` fuera de esa lista no existe — no lo inventes.
@@ -808,10 +820,11 @@ de `dynamicContent.dataSources[]`:
   `select | radio | checkbox | user | text | textarea | number | currency |
   email | phone | date | time | calculation | conditional | info_text` —
   excluye `image_*`, `file_*`, `signature`, `location`, `biometric`,
-  `auto_id`, `link_required`, **y también `role` y `qr`** — que sí son válidos en
-  otros contextos (`role` como controlador de `conditionalDisplay`, `qr` como
-  `dynamicFilter.dependsOn`, los dos acá arriba): no extrapoles de una whitelist a
-  otra. Se excluye además el componente mismo, para evitar autorreferencia circular.
+  `auto_id`, `link_required`, **y también `role`, `qr` y `age`** — que sí son
+  válidos en otros contextos (`role` como controlador de `conditionalDisplay`,
+  `qr` como `dynamicFilter.dependsOn`, los dos acá arriba; `age` como
+  controlador, §3.9): no extrapoles de una whitelist a otra. Se excluye además
+  el componente mismo, para evitar autorreferencia circular.
 
 **`link_required`** — "Hipervínculo de Acción": gate por clic. Si `required:
 true`, los componentes posteriores (en raíz o dentro del mismo grupo) quedan
@@ -861,6 +874,82 @@ guiones). Antes de ese cambio la UI y el pre-vuelo del MCP lo excluían como ori
 ```
 Tokens de `pattern`: `{SEQ}`, `{YYYY}`/`{YY}`, `{MM}`, `{DD}`.
 `sequenceReset`: `never | yearly | monthly`.
+
+#### 3.7.1 Edad calculada (`age`) — [verificado contra código, 2026-09-27]
+
+**Qué es:** años cumplidos, calculados server-side a partir de un campo `date`
+de nacimiento. Reemplaza el patrón manual con `datediff` (ver §6) — ese patrón
+redondea mal y `age` no.
+
+```jsonc
+{
+  "id": "comp-edad",
+  "type": "age",
+  "label": "Edad",
+  "required": false,
+  "age": {
+    "birthDateFieldId": "comp-fecha-nacimiento",
+    "referenceDate": { "source": "submission" }
+  }
+}
+```
+Variante con fecha de corte propia: `"referenceDate": { "source": "field", "fieldId": "comp-fecha-corte" }`.
+
+La clave del contrato es literal **`age`** (nunca `ageConfig`/`age_config`). No
+hay `decimalPlaces`, no hay `unit`, no hay `format` — el shape es exactamente el
+de arriba.
+
+**Reglas del contrato:** `birthDateFieldId` es obligatorio y debe apuntar a un
+componente `type: "date"` existente. Con `source: "field"`, el `fieldId` debe ser
+otro `date` y **no puede ser el mismo** que el de nacimiento — el builder lo
+rechaza.
+
+**Cómo calcula:** `años = refY − birthY − (1 si (refM, refD) < (birthM, birthD))`
+— truncado por aniversario de calendario, **nunca división ni redondeo**.
+
+**Tipo del valor guardado:** número JSON entero (`34`, no `"34"`) — a diferencia
+de `calculation`, que guarda string.
+
+**`null` cuando:** el nacimiento está vacío/inválido, la referencia está
+vacía/inválida, o el nacimiento es posterior a la referencia. Nacimiento ==
+referencia → `0`.
+
+**Fecha de referencia por defecto (`source: "submission"`):** `filled_at_local`
+si la respuesta es offline, si no `created_at` de la fila; zona horaria
+`forms.window_timezone` si es distinta de `'UTC'`, si no `America/Bogota`.
+Editar una respuesta vieja **no** recalcula contra `now()` — la edad de la
+persona no cambia por un UPDATE.
+
+**`required` es siempre `false`** — lo genera el servidor, igual que `auto_id`;
+el builder lo fuerza y tampoco se valida client-side (mismo trato que `auto_id`
+en `FormRenderer`).
+
+**Persiste estando `hidden: true`** (R14).
+
+**El servidor manda:** el valor que se ve en builder/preview es una vista previa
+(`shared/derivedFields/age.ts`); el motor autoritativo es SQL y recalcula al
+guardar, pisando cualquier valor que mande el cliente — mismo principio que ya
+aplica a `calculation`.
+
+**El nombre de la clave es literal `age`.** Un typo (`ageConfig`) hoy se rechaza
+antes de escribir — con `DERIVED_CONFIG_INVALID` desde MCP y con **SQLSTATE
+22023** desde la RPC (`20261001090000_forms_validate_derived_components.sql`),
+que es la frontera que ningún caller puede saltear. Antes de ese guard se
+guardaba en silencio y el motor borraba la clave en cada envío (incidente real,
+12 h de respuestas sin edad).
+
+**Repeaters:** un nacimiento dentro del mismo repeater que el `age` da un valor
+por instancia (array); una referencia escalar se difunde a todas las instancias
+— mismo patrón que `calculation` (§3.8).
+
+**Como controlador / operando:** elegible como operando de `calculation` y como
+controlador en ambas whitelists de §3.9 (comparación numérica, ej. `< 18`).
+
+**Bulk upload:** ver §1.2 (gap #5865).
+
+**Límite explícito:** `age` **no** es fuente elegible de
+`dynamicContent.dataSources[].sourceType: 'form_component'` (§3.5) — el picker
+no lo ofrece.
 
 ### 3.8 Numérico y cálculo
 
@@ -928,6 +1017,10 @@ mostrar el resultado formateado (el storage siempre queda crudo/canónico).
 }
 ```
 
+Para calcular una **edad en años** no se usa este patrón (`datediff` +
+`divide(365.25)`) — existe el tipo nativo `age` (§3.7.1). Este ejemplo sigue
+siendo la forma correcta para días transcurridos y plazos.
+
 ### 3.9 Lógica condicional
 
 **`conditional`** — equivalente a un `CASE WHEN` SQL: evalúa `branches` en orden
@@ -994,7 +1087,7 @@ una**, y el código dice explícitamente que difieren a propósito:
 
 | Dónde | Constante | Tipos elegibles |
 |---|---|---|
-| `conditionalDisplay` (campo o grupo) y `blockingRules[].conditions[]` → `controlledBy` | `ELIGIBLE_CONTROLLER_TYPES` (`ConditionalDisplayEditor.tsx`) | `select radio checkbox text textarea number currency email phone user` **`role`** `date time calculation conditional info_text*` |
+| `conditionalDisplay` (campo o grupo) y `blockingRules[].conditions[]` → `controlledBy` | `ELIGIBLE_CONTROLLER_TYPES` (`ConditionalDisplayEditor.tsx`) | `select radio checkbox text textarea number currency email phone user` **`role`** `date time calculation conditional info_text* age` |
 | `conditional.branches[].condition` → `fieldId` | `BRANCH_ELIGIBLE_CONTROLLER_TYPES` (`FormComponentEditor.tsx`) | los mismos **MENOS `role`** |
 
 O sea: un componente `role` sirve para mostrar/ocultar un campo o para bloquear el
@@ -1032,6 +1125,9 @@ el `dateFormat` es presentación, la comparación quiere el canónico.
 Los dos aceptan **`defaultToNow: true`**: precargan fecha/hora actual al abrir el
 form. Es la forma correcta de "fecha de registro" — no la pidas como campo
 obligatorio que el usuario tipea.
+
+Si lo que se necesita es la edad a partir de una fecha de nacimiento, el tipo es
+`age` (§3.7.1), no un `calculation` sobre dos `date`.
 
 ### 3.11 Contacto
 
@@ -1875,6 +1971,13 @@ te toca a vos:
   `conditional`/`calculation` (R14) — la excepción que lo salva no corre en forms
   públicos y es fail-closed ante cualquier error: la columna queda vacía sin que
   nada avise.
+- **Calcular una EDAD en años con `datediff` (días) → `divide` por `365.25` →
+  `decimalPlaces: 0`.** Está mal por dos motivos concretos: el redondeo convierte
+  5 años 8 meses en 6, y `365.25` es una aproximación que además se equivoca por
+  un día cerca del cumpleaños. Usá el tipo nativo `age` en su lugar (§3.7.1).
+  **Esto no es un anti-patrón contra `datediff` en general** — `datediff` sigue
+  siendo lo correcto para días transcurridos y plazos (§3.8, ejemplo
+  `comp-dias-de-plazo`).
 - **Migrar un multi-valor de legado como string plano** en vez de array +
   `filterMode: "array-contains"` (R16).
 - **Intentar mandar adjuntos/firma/ubicación DENTRO de `response_data`** en el
