@@ -942,8 +942,12 @@ guardaba en silencio y el motor borraba la clave en cada envío (incidente real,
 por instancia (array); una referencia escalar se difunde a todas las instancias
 — mismo patrón que `calculation` (§3.8).
 
-**Como controlador / operando:** elegible como operando de `calculation` y como
-controlador en ambas whitelists de §3.9 (comparación numérica, ej. `< 18`).
+**Como controlador / operando:** elegible como controlador en ambas whitelists
+de §3.9 (comparación numérica, ej. `< 18`). Como operando de `calculation`: el
+motor lo computa si el schema lo referencia (vía MCP), pero el picker de
+operandos del builder **no lo ofrece** (`FormComponentEditor.tsx:3049`) — igual
+que pasa con `date`/`time` en operaciones aritméticas. No extrapoles de una
+whitelist a otra (§3.5).
 
 **Bulk upload:** ver §1.2 (gap #5865).
 
