@@ -1,6 +1,6 @@
 ---
 name: analytics-builder
-description: Use when building a dashboard in Dynamo Analytics (analytics-dynamo) via MCP tools analytics_* (analytics_create_dashboard, analytics_attach_dataset, analytics_set_dashboard_relation, analytics_get_spec_format, analytics_check_spec, analytics_set_dashboard_spec, analytics_edit_component, analytics_preview_widget_query, analytics_run_widget_query, analytics_grant_dashboard_access, analytics_set_presence_config, etc.) for any Dynamo client/project. Covers the dashboard lifecycle (create, attach datasets, declare relations, author the spec, run/preview the engine, configure access, presence/branding, publication state), 12 creatable component types over 11 query sources, and the dashboard↔dataset↔form and authorization models (project entitlement, dashboard roles, access groups, inherited Forms roles, project-grain grants). For a zero-context agent building a production-quality dashboard.
+description: Use when building a dashboard in Dynamo Analytics (analytics-dynamo) via MCP tools analytics_* (analytics_create_dashboard, analytics_attach_dataset, analytics_set_dashboard_relation, analytics_get_spec_format, analytics_check_spec, analytics_set_dashboard_spec, analytics_edit_component, analytics_preview_widget_query, analytics_run_widget_query, analytics_grant_dashboard_access, analytics_set_presence_config, etc.) for any Dynamo client/project. Covers the dashboard lifecycle (create, attach datasets, declare relations, author the spec, run/preview the engine, configure access, presence/branding, publication state), 12 creatable component types over 11 query sources, the presentation layer (design v2 `theme`/`style`, lint severities, mobile overrides with `analytics_preview_layout`, layered cross-filters), and the dashboard↔dataset↔form and authorization models (project entitlement, dashboard roles, access groups, inherited Forms roles, project-grain grants). For a zero-context agent building a production-quality dashboard.
 ---
 
 # analytics-builder — construir dashboards de alta calidad en Dynamo Analytics vía MCP (`analytics_*`)
@@ -85,7 +85,7 @@ de tu sesión, no la de un doc.**
 |---|---|---|
 | Dashboard (ciclo de vida) | `analytics_create_dashboard`, `analytics_create_additional_dashboard`, `analytics_list_dashboards`, `analytics_set_dashboard_name`, `analytics_move_dashboard`, `analytics_delete_dashboard` | `create_dashboard` es find-or-create del dashboard **DEFAULT** del form; `create_additional_dashboard` SIEMPRE inserta uno nuevo (ADR-0164). `delete_dashboard` es **soft-delete**. |
 | Descubrimiento del form | `analytics_list_analytics_forms`, `analytics_get_form_components`, `analytics_get_shared_resource_columns`, `analytics_get_form_metrics`, `analytics_get_field_config` | `list_analytics_forms` da los forms con `has_analytics=true` del proyecto y si ya tienen dashboard. |
-| Spec (autoría) | `analytics_get_spec_format`, `analytics_generate_spec_draft`, `analytics_check_spec`, `analytics_get_dashboard_spec`, `analytics_set_dashboard_spec`, `analytics_edit_component`, `analytics_delete_dashboard_spec` | `check_spec` es **ajv puro, client-side**: no valida invariantes server-side ni que los `field_key` existan. |
+| Spec (autoría) | `analytics_get_spec_format`, `analytics_generate_spec_draft`, `analytics_check_spec`, `analytics_get_dashboard_spec`, `analytics_set_dashboard_spec`, `analytics_edit_component`, `analytics_delete_dashboard_spec`, `analytics_preview_layout` | `check_spec` es **ajv + lint de estilo, client-side** (§7.9): no valida invariantes server-side ni que los `field_key` existan. `analytics_preview_layout` (≥ 0.40.0, solo lectura) muestra el orden y el ancho mobile de cada componente (§7.11); los conteos de arriba son previos a esta tool. |
 | Datasets y relaciones | `analytics_attach_dataset`, `analytics_detach_dataset`, `analytics_list_datasets`, `analytics_get_dataset_components`, `analytics_set_dashboard_relation`, `analytics_drop_dashboard_relation`, `analytics_list_dashboard_relations` | El alias (`dataset_key`) es lo único que viaja al spec — el `form_id` real **nunca**. |
 | Motor de datos | `analytics_preview_widget_query`, `analytics_run_widget_query`, `analytics_get_widget_drill_rows` | Cierran el lazo escribir → validar → **ejecutar**: verificás las cifras sin abrir el browser. |
 | Presencia | `analytics_set_presence_config`, `analytics_get_dashboard_presence_config`, `analytics_get_dashboard_presence_detail` | Única fuente `live` (sin drift) del producto. |
@@ -202,7 +202,7 @@ de grano proyecto alcanza dashboards que todavía no existen.
 | Forma | Cómo | Cuándo |
 |---|---|---|
 | **Sin spec (render legacy)** | `analytics_create_dashboard` y nada más | El tablero auto-derivado de las métricas del form. Es el piso, no un entregable. Cualquier pedido real termina con spec. |
-| **Draft generado** | `analytics_generate_spec_draft` → revisar → `analytics_set_dashboard_spec` | Punto de partida honesto: arma header + bloque de presencia (si está configurada) + un componente por `field_key` visible, 3 por fila. **No escribe nada** por sí solo. |
+| **Draft generado** | `analytics_generate_spec_draft` → revisar → `analytics_set_dashboard_spec` | Punto de partida honesto: arma header + bloque de presencia (si está configurada) + un componente por `field_key` visible, 3 por fila. **No escribe nada** por sí solo. Un tablero nuevo sin presence sale en diseño v2; con presence, en v1 (§7.1). |
 | **Spec autoral** | `analytics_get_spec_format` → diseñar → `analytics_check_spec` → `analytics_preview_widget_query` → `analytics_set_dashboard_spec` | El camino normal para un tablero de verdad. Es el 90% de esta skill. |
 | **Réplica de un PBIX** | `analytics_pbix_*` (**stdio-only**, ADR-0057) | Migrar un informe Power BI existente. Por el gateway no está disponible: si el pedido es ese, avisá que necesita una sesión stdio del MCP. |
 
@@ -426,6 +426,8 @@ que emiten), nunca del payload del cliente. Si el pedido dice "que se pueda
 filtrar por sede", no alcanza con que el campo exista en el form: hay que
 declararlo como slicer en `filter_bar` o tener un componente que lo emita. Si no,
 el filtro se rechaza con `invalid_runtime_filters`.
+
+Los visuales que emiten (barras, torta, matriz, celdas de tabla y de ledger) se combinan en capas: quién emite, topes y la columna oculta del ledger están en §7.12.
 
 Lo mismo con el drill: `spec.drill.columns` (1..12) declara qué columnas ve el
 usuario al hacer click-through; sin `drill` configurado,
@@ -809,10 +811,11 @@ todavía la referencia.
 
 ```
 analytics_get_spec_format({})                 // JSON-Schema REAL + 4 ejemplos
-analytics_check_spec({ spec })                // ajv, cero DB
+analytics_check_spec({ spec })                // ajv + lint de estilo, cero DB
 analytics_get_dashboard_spec({ dashboard_id })
 analytics_set_dashboard_spec({ dashboard_id, spec, base_version, dry_run?, via? })
-analytics_edit_component({ dashboard_id, base_version, op, component_id, component?, layout?, via? })
+analytics_edit_component({ dashboard_id, base_version, op, component_id, component?, layout?, mode?, position?, anchor_id?, span?, via? })
+analytics_preview_layout({ dashboard_id | spec, mode })   // solo lectura, §7.11
 analytics_delete_dashboard_spec({ dashboard_id })
 ```
 
@@ -827,17 +830,21 @@ analytics_delete_dashboard_spec({ dashboard_id })
   **documentales** y pasan solo si tu schema ya declara esas versiones en el
   enum. La forma de saberlo es correr `analytics_check_spec` contra el mismo
   ejemplo.
-- `dry_run: true` en `set_dashboard_spec` corta después del ajv: **no reemplaza
+- `dry_run: true` en `set_dashboard_spec` corta después del ajv y el lint: **no reemplaza
   los invariantes server-side** (no hay RPC de dry-run real en este kernel). Un
   `dry_run` en 0 errores no garantiza que el write pase.
 - `via` (`mcp | editor | migrator | sql`, default `mcp`) queda registrado en la
   fila: es lo que después aparece en el `spec_version_conflict` de otro. Dejalo
   en `mcp`.
-- `analytics_generate_spec_draft` **no escribe**: devuelve `{draft, valid,
-  errors}`. Es un punto de partida, no un entregable — su preset no emite el
-  trío `variant:"stats"` ni componentes con dataset/calc a propósito (esas son
-  elecciones de presentación que un generador que no vio el tablero no debería
-  tomar).
+- `analytics_generate_spec_draft` **no escribe**: devuelve `{draft, valid, errors,
+  lint, note}` (`valid` = ajv y 0 errores de lint). Es un punto de partida, no un
+  entregable — su preset no emite el trío `variant:"stats"` ni componentes con
+  dataset/calc a propósito (esas son elecciones de presentación que un
+  generador que no vio el tablero no debería tomar). Sin presence sale en
+  diseño v2 y con presence en v1 sin `theme`; si el tablero ya está en uso,
+  borrá el `theme` del draft (migrar a v2 es decisión del dueño, §7.1).
+- `analytics_edit_component op:"move"` con `mode:"phone"|"tablet"` reordena el
+  celular sin tocar el layout de escritorio (§7.11).
 
 Errores del motor que vas a ver, y qué significan de verdad:
 
@@ -923,7 +930,7 @@ edita por tablero es `spec.theme`, y es chico a propósito:
 ```
 
 `accent: null` = el `primary_color` de la organización (default). `surface` solo
-acepta `"dark"` en v1. `header_title_color` gana sobre el color de marca y pasa
+acepta `"dark"` en v1; `"auto"` y `"light"` son de diseño v2 (§7.2). `header_title_color` gana sobre el color de marca y pasa
 por un gate de contraste 3:1 en el slot oscuro.
 
 ### 4.7 Modelo de acceso completo
@@ -1056,17 +1063,20 @@ tres fuentes de `analytics_generate_spec_draft`).
    `analytics_check_spec` contra el ejemplo `v12_*`.
 6. **Punto de partida:** `analytics_generate_spec_draft({dashboard_id})` si el
    tablero es simple o tiene presencia; si no, diseñá el spec desde cero con
-   §3.
+   §3. Si el tablero es nuevo y va en v2, seguí la receta de §7.10.
 7. **Iterar componente por componente ANTES de persistir:**
    `analytics_preview_widget_query({dashboard_id, query, spec_version})` hasta
    que las cifras sean las esperadas. Este paso es el que separa un tablero de
    un documento JSON.
-8. **Validar forma:** `analytics_check_spec({spec})` hasta 0 errores.
+8. **Validar forma:** `analytics_check_spec({spec})` hasta 0 errores (y 0
+   warnings si el tablero es v2, §7.9).
 9. **Escribir:** `analytics_set_dashboard_spec({dashboard_id, spec,
    base_version})` — `0` si no había spec, si no el `spec_version` **entero**
    que devolvió `analytics_get_dashboard_spec` (R1).
 10. **Ajustes finos:** `analytics_edit_component` para agregar/actualizar/mover/
-    quitar de a uno (recordá R3: canoniza el documento a `"2.0"`).
+    quitar de a uno (recordá R3: canoniza el documento a `"2.0"`). Para el
+    orden en el celular, `op:"move" mode:"phone"` y
+    `analytics_preview_layout` (§7.11).
 11. **Nombre y orden:** `analytics_set_dashboard_name` (≤120 chars, una sola
     línea, sin caracteres de control) y `analytics_move_dashboard` si hay que
     ubicarlo en el sidebar.
@@ -1091,7 +1101,7 @@ tres fuentes de `analytics_generate_spec_draft`).
 - **Confundir el `spec_version` string del documento con el `base_version`
   entero de la fila** (R1). Son dos versionados distintos con el mismo nombre.
 - **Tomar `analytics_check_spec` en verde como garantía de que el write pasa** —
-  es ajv puro: no valida invariantes server-side, ni que los `field_key`
+  es ajv + lint puros: no valida invariantes server-side, ni que los `field_key`
   existan, ni la coherencia versión↔feature. Lo dice la propia tool.
 - **Entregar un tablero sin haber corrido una sola query** (R4). Escribir el
   spec es la mitad del trabajo; la otra mitad es `preview`/`run`.
@@ -1157,5 +1167,251 @@ tres fuentes de `analytics_generate_spec_draft`).
 - **Citar los números de ADR que aparecen en los comentarios del código** sin
   traducirlos: son la numeración local pre-consolidación de analytics, no la
   central.
+- **Escribir claves v2 (`density`, `card`, `canvas`, `surface:"auto"`, `tone`,
+  `{ref}`) sin `theme.design:"v2"`** — no hacen nada y son el error
+  `v2_key_in_v1`. Nunca mezcles (§7.1).
+- **Pasar un tablero existente a v2 "de paso"** o dejar el `theme` de un draft
+  en un tablero en uso — cambia cada píxel; es una migración con OK del dueño
+  (§7.1).
+- **Usar hex en v2** (`color` de reglas, `category_colors`, `background_color`,
+  `variant:"band"`) — usá tonos, `{ref}` y la paleta del tema (§7.4).
+- **Escribir un solo `style.mobile.order`** esperando que mueva algo — un
+  `order` suelto no reordena; escribilo en todos o usá `op:"move" mode:"phone"`
+  (§7.11). Y creer que `style.mobile.hidden` protege datos: no es control de
+  acceso.
+- **Una tabla ledger que "debería" filtrar al clicar el estudiante y no
+  proyecta la columna clave `estudiante`** (con
+  `style.columns.estudiante.hidden:true`) — no emite, y solo lo avisa el info
+  `ledger_emit_needs_key_column` (§7.12).
 - **Confiar en el conteo de tools del `CLAUDE.md` del repo** (dice 59/56) en vez
   de la superficie real de tu sesión (62 por el gateway hoy) — §0.
+
+---
+
+## 7. Diseño visual, mobile y filtros cruzados (`style`, `theme`, lint)
+
+Capa de presentación del spec (SDD "Analytics mobile y widgets": §4.5, §5, §6, §9.3 y §5.12). Es opcional y **no sube `spec_version`**: todo vive en `style` y `theme`, que el gate SQL no valida (lo valida el ajv del MCP y el lint). Qué versión del MCP (`@dynamotechtvt/analytics-mcp`) necesitás:
+
+| Capacidad | MCP |
+|---|---|
+| Lint de `analytics_check_spec`, ejemplo `design_v2_cartera`, claves v2 | ≥ 0.35.0 |
+| `analytics_preview_layout`, `style.mobile`, `edit_component op:"move" mode:"phone"` | ≥ 0.40.0 |
+| `analytics_generate_spec_draft` en v2 para tableros nuevos | ≥ 0.45.0 |
+| `style.columns.<col>.hidden` y lint `ledger_emit_needs_key_column` | ≥ 0.46.0 |
+
+Punto de partida: `analytics_get_spec_format` → ejemplo `design_v2_cartera` (garantizado válido, sin un solo hex) y `mobile_overrides`. Copialo y reemplazá los `comp-*` y los alias `est`/`ing` por los del proyecto.
+
+### 7.1 Cuándo usar v2
+
+- **Los tableros NUEVOS nacen en v2 (F4.3); los que ya existen no cambian.** Un tablero sin `theme.design` es v1 y **queda v1**: nadie lo migra en silencio, ni el editor al abrirlo y guardarlo ni el MCP. Pasar un tablero existente a v2 cambia cada píxel: es una **migración con OK del dueño (D1)**; hacela de una sola vez y avisando (agregando `theme.design:"v2"` más las claves v2 que quieras).
+- **«Sin spec» no es lo mismo que «nuevo».** Un tablero que todavía no tiene spec pero **ya tiene presence configurada** (la pantalla Whitelabel que ven sus usuarios), o una fila de spec que no valida, es un tablero **en uso**: el editor le arma el preset **v1** de siempre. Solo un tablero **sin fila de spec y sin presence** arranca en v2 (`theme: { design:"v2", surface:"auto", density:"comfortable", card:"outlined", canvas:"tinted" }`, conteos con `number_format:"entero"`, sin un solo hex); el editor avisa «Hoy se ve con el diseño clásico; al guardar pasa al diseño nuevo» y ofrece «Empezar con el clásico». Ese tema es el mismo en la SPA y en el MCP (`NEW_BOARD_THEME`, `shared/spec-style`).
+- **`analytics_generate_spec_draft`** devuelve `{draft, valid, errors, lint, note}`: `valid` = ajv **y** 0 errores de lint (lo mismo que dice `analytics_check_spec`), `errors` = los de ajv, `lint` = `{errors, warnings, info}`. El draft sale con 0 errores y 0 warnings. **Sin presence emite v2** (con el `theme` de arriba); **con presence emite v1, sin `theme`** (la réplica que el tablero ya muestra). Si el tablero **ya está en uso (spec vigente, o template legacy con usuarios), pasarlo a v2 es migración con OK (D1): borrá `theme`** del draft. Para v1, borrá la clave `theme` **ENTERA**: dejar `surface:"auto"`, `density`, `card` o `canvas` sin `design:"v2"` es el error `v2_key_in_v1`.
+- `analytics_get_spec_format` conserva el ejemplo `minimal` en v1 (es documentación del formato): un tablero armado a mano desde `minimal` sigue siendo v1 salvo que le agregues el `theme`.
+- v2 **no sube `spec_version`** (sigue `"2.0"`; `"2.1"` lo rechaza el gate).
+- El mobile automático (celular a 2 columnas, orden de lectura por secciones) funciona en v1 y v2 sin que escribas nada.
+- **Las claves v2 sin `theme.design:"v2"` no hacen nada** y `analytics_check_spec` las marca como error `v2_key_in_v1`. Nunca mezcles: o `theme.design:"v2"` arriba, o ninguna clave v2.
+
+### 7.2 Claves de `theme`
+
+Amplía el `theme` mínimo de §4.6.
+
+| Clave | Aplica en | Valores | Para qué |
+|---|---|---|---|
+| `design` | v1 y v2 | `"v1"` · `"v2"` | Ausente = v1. `"v2"` activa el diseño nuevo. |
+| `surface` | v1 y v2 | `"dark"` · `"auto"` · `"light"` | `"dark"` es la superficie de siempre (v1). `"auto"` (sigue claro/oscuro del usuario) y `"light"` son **valores v2**: en un tablero sin `design:"v2"` son `v2_key_in_v1`. |
+| `accent`, `header_title_color` | v1 y v2 | `#RRGGBB` (`header_title_color` también `{light, dark}`) | Acento del tablero y color del título del `header`. |
+| `mobile.slicers` | v1 y v2 | `{ <id>: { placement: "bar"\|"sheet"\|"oculto", order } }` | Dónde va cada filtro en el celular (§7.11). |
+| `density` | solo v2 | `"comfortable"` · `"compact"` | Alto de tarjetas y filas de tabla (40 px / 32 px). |
+| `card` | solo v2 | `"outlined"` · `"elevated"` · `"flat"` | Forma de las tarjetas. |
+| `canvas` | solo v2 | `"tinted"` · `"plain"` | Fondo del lienzo. |
+| `palette` | solo v2 | `"marca"` · `"okabe-ito"` · `"neutra"` | Paleta curada (8 colores) de los gráficos. No hay paleta libre. |
+| `locale` | solo v2 | `"es-CO"` · `"es-MX"` | Separadores de miles y decimales de tarjetas y tablas (las fechas no lo leen). |
+| `rules` | solo v2 | `{ <nombre>: [regla, …] }` | Reglas de tono con nombre, citadas con `{ref}`. Nombre: `^[a-z][a-z0-9_]{0,31}$` (minúsculas y `_`). Hasta 20 reglas por nombre. |
+
+**Enums cerrados y avisos de valor.** `icon`, `tone`, `palette` y demás enums son cerrados: ajv los valida al guardar. Lo que no es enum cerrado (nombres de formato, longitudes, rangos numéricos) se avisa con `style_value_out_of_range` (warning) en vez de rechazarse.
+
+### 7.3 Tonos y reglas con nombre
+
+- **Cinco tonos, y son todo el color de v2:** `positive`, `negative`, `warning`, `info`, `neutral`. Cada uno lleva color con contraste verificado, ícono y etiqueta: nunca dependen solo del color. Un tono fuera de esos cinco lo rechaza ajv.
+- **Regla** = `{ lte?, gte?, tone, label?, icon? }`. Gana **la primera** que coincide, así que ordenalas. `label` ≤ 24 caracteres y solo con `tone`. `icon` es `"auto"` o `"none"` y solo con `tone`. Una regla es `color` (v1) **o** `tone` (v2), nunca las dos.
+- **Definí una vez en `theme.rules`, citá en todas partes con `{ref}`:**
+
+```json
+"theme": { "design": "v2", "rules": { "saldo": [
+  { "lte": -0.01, "tone": "info",     "label": "A favor" },
+  { "gte": 0, "lte": 0, "tone": "positive", "label": "Al día" },
+  { "gte": 0.01, "tone": "negative", "label": "Debe" } ] } }
+"style": { "thresholds": { "ref": "saldo" } }                          // tarjeta
+"style": { "column_thresholds": { "saldo": { "ref": "saldo" } } }      // tabla ledger (llave = columna)
+```
+
+- Un `{ref}` a un nombre que `theme.rules` no define es el **error** `threshold_ref_unknown` (no pinta nada). En un tablero v1 la regla con `tone` y el `{ref}` no funcionan (son `v2_key_in_v1`).
+
+### 7.4 Nada de hex en v2: usá tonos
+
+- En v2 el color sale del **tema y de los tonos**. Semáforo → `tone` o `{ref}`; series y barras → la `palette` del tema; énfasis → `emphasis:"hero"` o `display:"pill"`.
+- **Qué controla el lint:** `hex_in_v2` (warning) solo mira `color` **dentro de** `thresholds`, `column_thresholds` y `theme.rules`. Con eso el criterio E8 (0 errores y 0 warnings) se cumple.
+- **Lo que el lint NO revisa, y aun así evitá en v2:** `background_color` y `font_color` (son la banda del título de cada componente; v2 las honra con un chequeo de contraste), `category_colors`, y `background`/`text_color` de `text` `variant:"band"`. Todas son hex a mano y se saltean la garantía de contraste de los tonos: reemplazalas por un tono (`callout` con `tone`, `role:"section"` con `tone`, reglas con `{ref}`) o por la paleta del tema.
+- `accent` en `measure-card` y en los charts de series es válido en v1 y v2 (en una tarjeta v2 tiñe el ícono). Solo `kpi.accent`, `detail-table.accent` y `data-table.accent` están deprecadas (v1).
+- `content_size` sigue valiendo en v1 y v2: en v2 se traduce a `density:"compact"` y queda deprecada en el editor. En v2 preferí `density`.
+
+### 7.5 StatCard (`kpi` y `measure-card` en v2)
+
+Las dos se dibujan con la misma tarjeta (una cara de UN valor; el `kpi` de presencia, el trío `stats` y la tarjeta de N métricas conservan su render). Claves de `style`:
+
+| Clave | Qué hace |
+|---|---|
+| `number_format` | Atajo por nombre: `"cop"` (pesos, sin decimales), `"cop_compacto"` (pesos abreviados), `"entero"` (miles agrupados), `"porcentaje"` (hasta 1 decimal). También objeto `{kind:"number"\|"currency"\|"percent", decimals, compact, sign, negative}`. Preferí el nombre. |
+| `icon` | Lista **cerrada** de 42 (`receipt`, `hand-coins`, `wallet`, `users`, `calendar`, `trending-up`, `alert-triangle`, `target`, `percent`, …; están todos en el schema de `get_spec_format`). **Un nombre fuera de la lista lo rechaza ajv (`invalid_spec`)**, no se ignora. |
+| `caption` | Línea de contexto bajo la cifra (≤ 80). |
+| `description` | Texto del tooltip (i) (≤ 200). |
+| `emphasis` | `"hero"` agranda la cifra 1,5×: para el total frente a los subtotales. |
+| `thresholds` | Tono de la cifra: lista de reglas con `tone`, o `{ref}` a `theme.rules`. |
+| `reference` | `{ component, as:"percent_of", label, progress }`: "72 % cobrado" respecto de OTRO `kpi`/`measure-card`, con barra de progreso. **Los dos tienen que recibir los mismos filtros** (mismo `query.listen`, `honor_cut`, dataset e `interactions.listen`); si no es el **error** `reference_filter_mismatch`. |
+| `target` | `{ value, label }`: meta constante; la cifra se dibuja como progreso (tope 100 %). |
+
+`align` no aplica en la tarjeta v2 (alinea sola a la izquierda). Tarjeta chica = `kpi`/`measure-card` con `w` ≤ 8 (de 24), sin `variant:"stats"` ni `show_operands`: en el celular van de a dos; una que queda sola ocupa todo el ancho.
+
+### 7.6 Tablas (`data-table`)
+
+- Claves de tabla (v2): `density`, `zebra`, `sticky_first_column` (`"auto"` | booleano), `card_subtitle`. `card_title` (v1 y v2) titula cada fila cuando la tabla se dibuja como tarjetas en celular y tablet; `card_subtitle` es contexto (mes, fecha), no un monto ni la misma columna del título.
+- `columns.<columna>` = `{ format, align, display, emphasis, width, priority, hidden }`. **La llave es el nombre de la columna tal como está en `query.columns`** (en el ledger: `estudiante_nombre`, `valor`, `pagado`, `saldo`; en `source:"rows"`: el `field_key`). Lo mismo para `column_labels`, `column_thresholds`, `card_title` y `card_subtitle`.
+  - `format`: el mismo vocabulario que `number_format` (`"cop"`…). `align`: `left|right|center` (montos a la derecha).
+  - `display`: `text` · `pill` · `bar`. **`pill` (y el tono) solo en las columnas `valor`/`pagado`/`saldo` del ledger** y con su `column_thresholds`; en otro caso cae a texto (info `pill_needs_ledger_thresholds`).
+  - `emphasis`: `normal|strong`. `width`: `sm|md|lg` (preferido).
+  - `priority` (1..99): **ordena** las columnas en celular y tablet, **nunca oculta**. 1 = la primera. Con más de 6 columnas declará `priority` en alguna (si no, info `table_columns_without_priority`).
+  - `hidden:true` (≥ 0.46.0): la columna se pide al motor y **no se dibuja**. Rige en v1 y v2 y es la **única** sub-clave de `columns` que un tablero v1 lee (un `columns` que solo trae `hidden` no da `v2_key_in_v1`). Para qué sirve: §7.12.
+- Solo en el ledger: fila TOTAL con `total_row:true` + `total_label`, y `column_thresholds` (con `{ref}`: tono, no color).
+- En celular y tablet la tabla se dibuja como tarjetas o con scroll horizontal: diseñá también para ese ancho (`card_title`, `priority`).
+
+### 7.7 Secciones y callout (`text`)
+
+- **Sección** = un `text` con `style.role:"section"`: `content` es el título; agrupa todo lo que tiene debajo (dentro de su ancho, hasta la siguiente sección). Claves: `subtitle` (≤ 160), `icon` (lista cerrada), `tone`, `frame:true` (panel detrás de toda la sección), `collapsible:true` (se pliega en celular y tablet; en desktop no hace nada).
+- Hacé el encabezado **tan ancho como su contenido** (`w` igual al de lo que agrupa; si no, info `section_narrower_than_content`). Un `text` `size:"lg"` sin `role` el motor lo trata como título solo para ordenar (info `implicit_section_title`): declaralo con `role`.
+- **`frame:true` exige que nada ajeno cruce el rectángulo de la sección.** Si algo lo cruza es el **error** `section_frame_blocked` y el guardado se corta. Movelo afuera, ponelo debajo del título o sacá `frame`.
+- **Callout** = `text` con `variant:"callout"` + `tone` (fondo, borde, ícono y etiqueta). Con `markdown:true` admite **negrita**, *cursiva*, listas con `-`, saltos de línea y links `https`. Jamás HTML. Sirve para "Cómo leer este tablero" y avisos. `subtitle`, `icon` y `frame` no aplican al callout.
+- `variant:"band"` (banda de color sólido, con hex) sigue existiendo: en v2 preferí `callout` o `role:"section"`.
+
+### 7.8 Gráficos v2
+
+Según el tipo y la cara (el schema y `get_spec_format` lo dicen por clave):
+
+- `number_format`: formato del tooltip, las etiquetas y el eje (líneas, áreas, columnas; en `distribution-bar`, barras y torta). `"cop_compacto"` en ejes de plata.
+- `value_axis: { number_format, min, max, gridlines }` (series temporales y barras). `min`/`max` solo **amplían** el eje.
+- `reference_lines`: hasta 3 `{ value, label, tone, dashed }` (`label` ≤ 40): poné siempre `label`, el color nunca va solo. `average_line:true`: línea del promedio.
+- `labels`: `auto|none|value|percent` (series temporales, barras, torta). `percent` con una sola serie da siempre 100 %; con promedios o medianas no reparte un total (info `percent_labels_meaningless`).
+- `legend`: `auto|none|top|bottom|right` (series temporales y torta).
+- `stack: "none"|"stacked"|"percent"`: solo `area-chart` y `column-chart`, con ≥ 2 series. `series_style: [{as:"bar"},{as:"line"}]` (hasta 4): combinado, en el orden de `query.series`.
+- Top-N: `max_items` + `others_label` (≤ 24) agrupan el resto en «Otros». Solo cuando `metric_type` es `distribution` o `sum_by_category`; con otra métrica no se aplica (info `top_n_skipped_metric`).
+- Colores: siempre de la `palette` del tema; sin `category_colors` con hex en v2.
+
+### 7.9 Lint de `analytics_check_spec`: severidades
+
+`analytics_check_spec` corre ajv y después el lint de `shared/spec-style`, y devuelve `lint: { errors, warnings, info }` (cada aviso con `path` JSON, `code`, `message`). Solo los **errores** ponen `valid:false`.
+
+| Severidad | Códigos | Qué hacer |
+|---|---|---|
+| **error** (NO OK) | `v2_key_in_v1`, `section_frame_blocked`, `threshold_ref_unknown`, `reference_filter_mismatch` | Se arreglan siempre. |
+| **warning** | `hex_in_v2`, `unknown_style_key`, `style_value_out_of_range`, `spec_size_large` (≥ 100 KB), `pivot_column_missing`, `pivot_columns_overlap`, `mobile_bar_overflow` (> 2 slicers en la barra del celular), `mobile_variant_not_for_type`, `mobile_slicer_unknown_id` | Se arreglan: E8 pide 0 warnings. |
+| **info** | `implicit_section_title`, `section_narrower_than_content`, `kpi_band_too_wide` (> 6 tarjetas en una banda), `table_columns_without_priority` (> 6 columnas), `deprecated_style_key`, `style_key_ignored_in_design`, `pill_needs_ledger_thresholds`, `percent_labels_meaningless`, `top_n_skipped_metric`, `share_total_skipped_metric`, `bar_list_needs_numeric_column`, `mobile_order_breaks_section`, `ledger_emit_needs_key_column` (§7.12) | Consejos: lo automático ya lo resuelve. No bloquean. |
+
+**Al escribir** (`analytics_set_dashboard_spec`, también con `dry_run:true`, y `analytics_edit_component`): el mismo lint corre **antes** de la RPC, pero **solo `section_frame_blocked` corta** el guardado, con su JSON path, y solo si es un error **nuevo** (reescribir tal cual algo que ya estaba guardado nunca se rechaza; en `set_dashboard_spec` con `base_version > 0` se lee el spec vigente para saberlo). Los demás errores (`v2_key_in_v1`, `threshold_ref_unknown`, `reference_filter_mismatch`), los warnings y el info **no frenan**: vuelven como `lint_warnings` en la respuesta. Que no frenen no quiere decir que estén bien: corregilos igual, porque un `{ref}` roto o un porcentaje entre filtros distintos se ven mal.
+
+### 7.10 Receta E8: un tablero v2 desde cero
+
+1. Punto de partida: `analytics_generate_spec_draft` (sin presence ya sale en v2, con el tema y los formatos por nombre) o, si el tablero es un ledger, `analytics_get_spec_format` → `design_v2_cartera`; ajustá `comp-*`, alias y textos.
+2. `theme` v2 con `rules` con nombre; todo el color por `tone` / `{ref}`; `number_format` por nombre.
+3. Secciones (`role:"section"`, `w` del ancho del contenido), tarjetas con `icon`/`caption`, tablas con `columns` y `priority`, un `callout` "Cómo leer".
+4. `analytics_check_spec` hasta **`valid:true`, 0 warnings** (`summary` empieza con `OK: 0 errores, 0 warnings`).
+5. `analytics_set_dashboard_spec` con `dry_run:true`, y después el write real (`base_version` vigente). Lo que ajv y el lint no ven (que los `field_key` existan, `unknown_dataset`) lo confirma el servidor al escribir.
+
+### 7.11 Mobile a medida (`style.mobile`, `analytics_preview_layout`)
+
+**Cuándo.** El celular y la tablet ya salen bien solos (orden de lectura por secciones, tarjetas de a 2). Escribí `style.mobile` **solo si el dueño lo pide** o si el orden automático no cuenta bien la historia (p. ej. la tasa arriba de todo). Vale en v1 y en v2, **no sube `spec_version`** y no pide `theme.design:"v2"`. En escritorio nunca se lee: cero cambio de píxeles allá. Sin `style.mobile` todo sigue automático.
+
+**`style.mobile`** (dentro de `style` del componente; cualquier clave desconocida es `unknown_style_key`):
+
+| Clave | Valores | Qué hace |
+|---|---|---|
+| `order` | entero 0..9999 | Posición en el celular y la tablet (el mismo orden en los dos). |
+| `span` | `"full"` \| `"half"` | Phone: `half` = el ítem entra a las corridas de a 2; `full` = ancho completo. |
+| `tablet_span` | `"third"` \| `"half"` \| `"full"` | Tablet (6 columnas: 2/3/6). Si falta, se deriva de `span`. |
+| `height` | entero 1..60 | Filas de 24 px. En gráficos y mapas es el área de trazado; en lo demás, el mínimo del bloque (nunca scroll vertical anidado). Ausente = el alto por tipo. |
+| `hidden` | `true` | No se dibuja en phone ni tablet. **No es control de acceso**: el dato viaja igual. Queda la salida "Ver versión de escritorio" en el menú. |
+| `variant` | por tipo | `data-table`: `cards` \| `scroll` (la `detail-table` no tiene variantes). `distribution-bar`: `bars` \| `cards` \| `pie` \| `treemap` \| `bar-list` (v2); **`matrix` no**. `kpi`/`measure-card`: `compact` \| `hero`. El resto de los tipos no tiene variantes. |
+
+**Regla de oro del orden: un `order` suelto no mueve nada.** Los ítems sin `order` conservan su lugar y se pegan a su predecesor del orden automático, así que un solo `order` suele dejar todo igual. Para reordenar, **escribí `order` en TODOS los componentes** (0, 1, 2… en el orden que querés). Un empate lo desempata el orden automático. Un widget nuevo sin `order` aparece junto a sus vecinos de escritorio y nunca desaparece. Si un `order` saca a un miembro de su sección, sigue dibujándose pero **sin el panel ni el pliegue de la sección**: `mobile_order_breaks_section` (info). Ordená la sección entera junta.
+
+**Filtros:** `theme.mobile.slicers = { <id del slicer>: { placement: "bar"|"sheet"|"oculto", order } }`. En la barra fija caben **2** (el resto cae a la hoja: warning `mobile_bar_overflow`); sin override, solo el primer slicer `emphasis:"primary"` va a la barra. `oculto` no lo dibuja pero su filtro sigue aplicando. Un id que no existe es warning `mobile_slicer_unknown_id`.
+
+**Mover en el celular: `analytics_edit_component op:"move"` con `mode`.** No hace falta calcular ningún `order` a mano:
+
+```json
+{ "dashboard_id": "…", "base_version": 12, "op": "move", "component_id": "w-tasa",
+  "mode": "phone", "position": "before", "anchor_id": "w-total", "span": "full" }
+```
+
+- Parte del orden mobile **efectivo** (con los `style.mobile` que ya haya), mueve `component_id` antes o después de `anchor_id` y **escribe `style.mobile.order` (0..N-1) en todos los componentes**. `layout` (escritorio) no se toca y **no** se manda junto a `mode`.
+- `span` es opcional y va solo al movido: en `phone` es `full|half` (→ `style.mobile.span`); en `tablet`, `third|half|full` (→ `style.mobile.tablet_span`). El `order` es el mismo para los dos modos.
+- La respuesta trae `mobile_order` (los ids en el nuevo orden) y, si el movimiento rompe una sección, `lint_info` con `mobile_order_breaks_section`. Nunca frena.
+- Sin `mode` (o `"desktop"`), `move` es el de siempre: pide `layout: {x,y,w,h}`. `position`, `anchor_id` y `span` sin `mode` son un error.
+- Para `height`, `hidden`, `variant` o `span` sueltos usá `op:"update"` con el **componente completo** incluido `style.mobile`: el ajv tipado corre antes de la RPC y cita el JSON path si algo no vale (p. ej. `order: 12345`).
+
+**Comprobar sin abrir el celular: `analytics_preview_layout`** (solo lectura; sin RPC nueva). Entrada: `{ dashboard_id | spec, mode: "phone" | "tablet" }`; con `spec` valida con ajv antes.
+
+- `items` (en orden de lectura): `{ id, type, title, span, height, section, inferred_section, hidden, reason }`. `span` son columnas del lienzo (`columns`: 2 en phone, 6 en tablet; 0 si está oculto). `height` es en **filas de 24 px** o `"auto"` (el alto por tipo: sin DOM no hay píxeles). `section` es el id del encabezado; `inferred_section:true` = sección inferida, solo ordena. `reason` dice qué decidió el lugar, el orden y el ancho (`style.mobile.order=2; ancho completo; style.mobile.height=10`, "orden automático de lectura; tarjeta chica: entra a las corridas", "salió de su sección…").
+- `slicers: { bar, sheet }` (ids), `warnings` (el lint que toca el layout, con severidad) y `engine_version` (el del motor que dibuja la SPA: mismo `shared/spec-layout`).
+
+**Receta.** 1) `analytics_preview_layout` del tablero tal cual (`mode:"phone"`). 2) Mové con `op:"move" mode:"phone"` (uno por uno; cada uno es un `base_version` nuevo) o escribí `style.mobile` con `op:"update"`. 3) Volvé a `analytics_preview_layout`: el `items` tiene que dar el orden pedido y `warnings` sin avisos que no querías. 4) Repetí con `mode:"tablet"` si hay `tablet_span`. 5) `analytics_check_spec` hasta `valid:true`.
+
+**Volver a automático.** Borrá `order`, `span`, `tablet_span` y `height` de `style.mobile`; `hidden` y `variant` se quitan aparte (son decisiones de contenido).
+
+### 7.12 Filtros cruzados en capas (SDD §5.12, PRs 2.10a–c)
+
+Los filtros cruzados combinan las selecciones de **varios visuales** (capas) y de varios valores dentro de uno. **No hay clave de spec ni cambio de servidor**: es comportamiento de la SPA sobre el mismo canal runtime de R11 (mismas 4 ops, mismos topes). Rige en todo tablero con `interactions` (v1 y v2) y sin selección no cambia ni un píxel. Como autor solo decidís **quién emite** y, en el ledger, **una columna oculta**.
+
+**Quién emite** (`interactions.emit:false` lo apaga en cualquier componente; `interactions.listen:false` hace que no reciba las capas de los demás):
+
+- **`distribution-bar`** (barras, torta, treemap, `bar-list`, tarjetas y matriz) y las `metric` con `metric_type:"distribution"` o `"sum_by_category"`: emiten por default. La matriz emite `field_key` y `group_by`. `kpi`, `measure-card` y series temporales no emiten.
+- **`data-table` `source:"rows"`**: la celda de una columna emite si esa columna tiene un campo filtrable, o sea un slicer del `filter_bar` sobre el mismo `field_key` (o es la `style.emit_column`). Un clic en el resto de la fila emite la columna primaria (`emit_row_identity` › `emit_column` › primera columna con slicer).
+- **`data-table` ledger** (`output:"rows"`): emite por `query.listen`, ver abajo.
+- **Todos emiten solo lo que el motor acepta.** Un campo emite si es un `field_key` de slicer no inerte (sin `native_dataset`, `period_cut` ni fecha), el campo de un emisor del primario o la `emit_column`. Un emisor de **dataset secundario** emite únicamente si su campo también es slicer (o hay un slicer `native_dataset` sobre él): si no, no emite, porque los demás caerían con `invalid_runtime_filters`. Una columna sin slicer no tiene cursor, hover ni botón.
+
+**Cómo se combinan:**
+
+| Gesto | Efecto |
+|---|---|
+| Clic en un valor | La selección de ese visual pasa a ser ese valor (reemplaza dentro del visual; clic sobre el único valor la quita) |
+| Ctrl/⌘/Shift+clic (o Ctrl+Enter) | Suma o quita el valor en la selección **del mismo visual** (OR) |
+| Clic en **otro** visual | Agrega una capa: las capas de visuales distintos se combinan con **AND** |
+
+- **Mismo campo en dos fuentes** (dos visuales o un visual y un slicer): se toma la **intersección**. Si queda vacía, gana la capa más reciente y el chip de la otra dice "(sin efecto)".
+- El emisor **no se filtra a sí mismo** (sigue mostrando todo, con lo elegido resaltado), pero sí recibe las capas de los demás. "Ver respuestas" recibe todas las capas menos las que su allowlist no admite (avisa "N selecciones no aplican").
+- **Matriz:** Ctrl suma en línea (misma fila o columna); en una diagonal se comporta como clic. Un clic en un encabezado elige la fila o columna entera.
+- **Topes** (los aplica el cliente antes de escribir; si un gesto los rompe no cambia nada y se anuncia): **20 valores** por selección de un visual, **8 campos** en total (no cuentan `$period`, `$ledger_kind`, `$row_identity` ni los slicers `native_dataset`), payload ≤ 7000 B, una celda de más de 256 caracteres no emite, y un campo `invert:true` o `$row_identity` admite un solo valor.
+- **Celular (sin Ctrl):** en un chart el toque abre un popover con "Solo este valor" / "Agregar a la selección" / "Quitar" (44 px); en el `bar-list` el toque filtra directo y la multiselección va por "Ver datos". En tablas en tarjetas el toque reemplaza y el menú de la tabla trae el interruptor "Seleccionar varios".
+- **Tabla con ≥ 2 columnas emisoras:** cada celda emisora es un botón (`aria-pressed`) y la fila deja de ser `role="button"` (sigue emitiendo la primaria al clic). Con ≤ 1, el DOM es el de siempre.
+
+**Ledger: la clave `estudiante` y `columns.estudiante.hidden`.** Una tabla ledger emite según su `query.listen` (`field_key` → dimensión). El valor que viaja es la **clave** de la dimensión, no la etiqueta:
+
+| Columna clicada | Emite | Condición |
+|---|---|---|
+| `estudiante_nombre` o `estudiante` | `{field: <fk con listen[fk]="estudiante">, eq/in, values: [clave]}` | La fila trae `estudiante` (**`estudiante` ∈ `query.columns`**) y `fk` tiene slicer |
+| `curso` | ídem con `listen[fk]="curso"` | Un `curso` igual a un `charges[].curso_label` (p. ej. "Inscripción") no emite: no matchea nada |
+| `kind` | `$ledger_kind` | Solo si existe el slicer `$ledger_kind` y el valor está en sus `options` |
+| `period`, `valor`, `pagado`, `saldo` | nada | `period` es un corte (≤), no una igualdad |
+
+`estudiante_nombre` es solo la etiqueta; **la fila necesita la clave `estudiante` en `query.columns`** y por default el ledger solo trae el nombre. Se puede proyectar si está en `group_by` (lo está por default: `estudiante, kind, curso, period`). Como no querés una columna de claves a la vista, se oculta:
+
+```json
+"query": { "source": "ledger", "output": "rows",
+           "listen": { "comp-estudiante": "estudiante" },
+           "columns": ["estudiante_nombre", "valor", "pagado", "saldo", "estudiante"] },
+"style": { "columns": { "estudiante": { "hidden": true } } }
+```
+
+`hidden:true` pide la columna y no la dibuja: no cuenta para la regla de "hasta 6 columnas → tarjetas", ni para la columna fija, `card_title`/`card_subtitle` ni el CSV. Con eso un clic en el nombre filtra las tarjetas y las demás tablas por ese estudiante y la tabla emisora queda completa con la fila resaltada.
+
+**El lint que avisa si falta:** `ledger_emit_needs_key_column` (**info**, no bloquea) en `/components/<i>/query/columns` cuando una tabla ledger `output:"rows"` escucha `estudiante` por un slicer aceptado, tiene `estudiante` en `group_by` y no lo proyecta en `columns` (y no apagó `interactions.emit`). Sin la clave la tabla simplemente no emite: es un tablero que "parece andar" y no cruza. Corrélo con `analytics_check_spec`.
+
+**Verificar sin clics:** `analytics_check_spec` para el lint y, para confirmar que el motor acepta lo que emitirá el visual, `analytics_run_widget_query` de otro componente con `runtime_filters:[{field:"<fk>", op:"eq", values:["<clave>"]}]` (R11): si vuelve `invalid_runtime_filters`, el campo no está en la allowlist y ese visual no debería emitirlo.
