@@ -257,7 +257,7 @@ Daniel te pidió reportar el defecto (o cuando es un bug que él mismo está
 mirando con vos), no "porque tiene sentido". La regla de §B.3 es sobre el
 efecto, no sobre qué tool lo produjo.
 
-**Datos del form [verificado en vivo, versión 16, 2026-09-15]:**
+**Datos del form [verificado en vivo, versión 17, 2026-10-01]:**
 
 | Campo | Valor |
 |---|---|
@@ -274,18 +274,18 @@ efecto, no sobre qué tool lo produjo.
 | `comp-support-01-cliente` | select | ✅ | Cliente/proyecto afectado. Valores: `Accione`, `AI Factory`, `ATEMPI`, `Ditransa`, `Dynamo Support`, `EGM`, `El Gregario`, `ESM`, `JV's management`, `Ops Comerciales`, `QA`, `Strategia`, `TVT Commercial`, `Vigilancia Fisica`, `Zoft Security`. Es el campo que **puede** mover el ticket a otro PROYECTO del board — pero el seed de `ops.intake_field_mappings` solo tiene fila exacta para `AI Factory` y `Ops Comerciales`: **todo lo demás (incluido `ESM`) cae en el catch-all → proyecto AI Factory**. Elegí el cliente real igual: queda en la descripción y es lo que Daniel usa para agregar la fila el día que ese cliente tenga proyecto propio. |
 | `comp-support-02-app` | select (shared resource `5e5e99ab-d995-4cf1-b042-b260f14a899b`, columna `nombre_aplicativo`) | ✅ | `DynamoForms` para un bug de forms. **Define la ÉPICA** (`DynamoForms` → épica `forms`; sin match → épica `support`) **y es el respaldo del `repo`** (`ops_46`: `DynamoForms` → `forms-dynamo`). |
 | `comp-support-03-titulo` | text | ✅ | Título. ≤ 300 chars (más largo → `400` del intake). Una línea, sin "no funciona". |
-| `comp-support-04-tipo` | select | ✅ | `Bug` · `Mejora` · `Soporte` · `Nueva_funcionalidad` (ojo el guión bajo). **Define `ticket_type` y por lo tanto si despacha.** |
+| `comp-support-04-tipo` | select | ✅ | `Bug` · `GAP` · `Soporte` · `Nueva_funcionalidad` (ojo el guión bajo). **Define `ticket_type` y por lo tanto si despacha.** `Mejora` ya **no existe** en la v17 (un valor fuera de las opciones no clasifica). |
 | `comp-1787949041295` | select **oculto** (mismo shared resource, columna `url_repositorio`, `dynamicFilter` sobre `comp-support-02-app`) | — | URL del repo. Para forms: `https://github.com/DynamoTechTVT/forms-dynamo` [verificado: existe en el maestro]. **Pasalo explícito**: es `hidden` y su filtro dinámico es de UI, no corre en un submit por MCP. Ops lo normaliza a NOMBRE (`repoNameFromFormValue`) y guarda la URL cruda en `links`. Si lo omitís, el mapeo app→repo de `ops_46` rellena el campo para las 6 apps sembradas (ops, forms, auth, analytics, mcp, finance) — mandalo igual: lo declarado en el form GANA, y para una app sin fila el ticket nace sin `repo`. |
 | `comp-support-05-prioridad` | select | ✅ | `P0` · `P1` · `P2`. Llega como *priority hint* a la nota; **no se aplica automáticamente** al campo `priority` del ticket. |
 | `comp-support-06-descripcion` | textarea | ✅ | **El cuerpo entero del reporte.** Ver plantilla en §B.4. |
 | `comp-support-08-solicitante` | radio | ✅ | `Andrés` · `Daniel` · `Julián` · `Samuel` · `Stevens`. |
-| `comp-support-10-evidencia` | image_multiple (≤ 5) | — | Capturas. **No van en `response_data`** — ver abajo. |
-| `comp-1788387712870` | file_multiple (≤ 20; pdf/docx/jpg/png/html/xlsx/txt/md) | — | Adjuntos. Ídem. |
+| `comp-support-10-evidencia` | image_multiple (≤ 5) | — | Capturas. **No van en `response_data`** — ver abajo. Solo por `forms_begin/finish_attachment_upload` (el link de subida humana NO acepta `image_*`). |
+| `comp-1788387712870` | file_multiple (≤ 20; pdf/docx/jpg/png/html/xlsx/txt/md) | — | Adjuntos. Ídem. **Es el campo a usar con el link de subida humana** (acepta también `.jpg`/`.png`, así que sirve para capturas). |
 
 ⚠️ **No existe un componente "Pasos" en la versión viva.** `ui/server.mjs`
 todavía lista `comp-support-07-pasos` y `comp-support-10-repo` en su mapeo
 (`SUPPORT_FORM_DESCRIPTION_FIELDS` / `SUPPORT_FORM_REPO_FIELD`, fallbacks
-legacy), pero en la **v16 del form no están** — el id `comp-support-10-*` hoy
+legacy), pero en la **v17 del form no están** — el id `comp-support-10-*` hoy
 es *Evidencia* [verificado con `forms_get_form` el 2026-09-15]. Los pasos de
 reproducción van **dentro de `comp-support-06-descripcion`**.
 
@@ -324,22 +324,84 @@ forms_submit_private_response({
   encontrar el ticket después.
 - **Mandá `form_version`**, leído recién de
   `forms_get_form({ form_id, include_schema: false }).current_version` (hoy
-  `16`): activa el trigger de guarda de versión, que rechaza el envío si el
+  `17`): activa el trigger de guarda de versión, que rechaza el envío si el
   schema cambió entre que leíste los `component_id` y que enviaste. Es la
   única defensa contra escribir contra una lista de componentes vieja.
 - **Nunca** `skip_notifications: true` — ese flag (default `false`, y solo
   aceptado a un global-admin) silencia justamente el webhook que crea el
   ticket. Existe para migraciones/seeds M2M en loop, no para un envío real.
 - **Adjuntos**: `response_data` **rechaza** un data URL de imagen crudo
-  (`assertNoRawDataUrl`, regex `^data:image/` → `RAW_DATA_URL_REJECTED`).
-  Primero se
-  envía la respuesta, después se adjunta sobre ese `response_id` con
-  `forms_begin_attachment_upload` + `forms_finish_attachment_upload`
-  (`forms_submit_attachment` solo para archivos triviales; su transporte es
-  documentadamente no determinista). El lado ops linkea los adjuntos con URL
-  firmada en la nota del ticket *(verificado en código: `ui/server.mjs:4549-4557`;
-  si por algún motivo no ves los links en la nota, poné la evidencia también
-  como texto/URL dentro de la descripción — fallback, no sustituto)*.
+  (`assertNoRawDataUrl`, regex `^data:image/` → `RAW_DATA_URL_REJECTED`) —
+  **nunca** base64 en el payload. Primero se envía la respuesta; después se
+  adjunta sobre ese `response_id` por UNA de dos vías (ver §B.2.1).
+
+### B.2.1 Adjuntar evidencia al ticket
+
+Un agente MCP **no puede mandar el archivo** dentro del request. Hay dos
+vías, según si tu cliente tiene salida de red a `*.blob.core.windows.net`:
+
+| Vía | Cuándo | Tools | Campos |
+|---|---|---|---|
+| **Link de subida humana** | Tu cliente NO tiene egress a Blob (claude.ai, Cowork, la mayoría de los conectores remotos) **o** el archivo lo tiene la persona, no vos | `forms_request_attachment_upload` → (persona sube) → `forms_get_attachment_upload` | solo `file_single`/`file_multiple` → en este form, `comp-1788387712870` |
+| **PUT directo** | Tu cliente SÍ tiene egress y el archivo está en tu disco | `forms_begin_attachment_upload` → PUT a la SAS → `forms_finish_attachment_upload` | cualquier campo de adjunto, incl. `comp-support-10-evidencia` |
+
+**Receta del link de subida humana** *[verificado E2E en PROD el 2026-10-01:
+respuesta `2d6a5948-…` → ticket ops #7250; adjunto subido por el link 40 min
+después del submit → nota `Adjunto:` en el ticket ~1 min después del poll]*:
+
+```js
+// 1. crear el ticket (§B.2 "La llamada") → response_id
+// 2. pedir el link sobre esa respuesta
+forms_request_attachment_upload({
+  form_id: "7ee5fffd-0322-44c1-9978-99813c796516",
+  form_response_id: "<response_id>",
+  original_field_id: "comp-1788387712870"
+})
+// → { upload_id, upload_page_url, expires_in_seconds: 1800, max_files: 3, ... }
+```
+
+3. Pasale **`upload_page_url`** a la persona (no lo abras vos). Vence en
+   **30 min**; acepta hasta **3 archivos** (≤ 50 MB c/u, extensiones del
+   campo). Puede subirlos de a uno y avisar "terminé" desde la misma página.
+4. Cuando te diga que terminó: `forms_get_attachment_upload({ upload_id })`.
+   Ese poll hace el read-back real (tamaño + sha256 + mime contra el blob) y
+   **recién ahí registra** el adjunto. Esperá `status: "registered"` e
+   `integrity_verified: "size+sha256"` en cada `files[]`. `pending` = nadie
+   subió aún (reintentá en unos segundos); `expired` = pedí otro link;
+   `failed` = ese archivo no coincidió (el link sigue aceptando si quedan slots).
+   **Sin este poll el adjunto no existe** — no te saltes el paso 4.
+5. Al registrarse, forms emite por webhook `event: "attachment_added"` y ops
+   **agrega una nota al ticket existente** con
+   `Adjunto: <nombre> (<mime>) — <URL firmada>` y deja el marcador
+   `forms:attachment:<attachment_id>` en `links` (re-entregas no duplican).
+   Verificalo con `ops_notes({ id })` (el worker de notificaciones corre cada
+   1 min). ⚠️ **La URL firmada de la nota vale 1 hora** (decisión de Daniel,
+   2026-10-01; forms la firma dentro de la vida de la user delegation key, así
+   que abre la hora completa y ni un minuto más). Es para mirar el archivo al
+   triar, **no es almacenamiento**: si el ticket se trabaja después, el adjunto
+   sigue en la respuesta del form — pedile a una persona con acceso que lo
+   abra desde DynamoForms. *(Hoy no hay tool MCP que re-firme un adjunto ya
+   registrado: re-consultar `forms_get_attachment_upload` sobre un upload ya
+   `registered` devuelve `signed_url: null` — verificado 2026-10-01.)* *(forms-dynamo #1518 + ops-dynamo
+   #1080, 2026-10-01. Antes de eso, todo adjunto subido después del submit
+   quedaba en la respuesta pero **nunca** llegaba al ticket.)*
+
+Modo draft (`forms_request_attachment_upload` **sin** `form_response_id`):
+sirve para diligenciar adjuntos antes de que exista la respuesta, pero las
+referencias las tenés que poner vos en `response_data[original_field_id]` al
+enviar. Para Solicitud de Soporte **usá el modo con `response_id`**: es el
+que dispara la nota en ops.
+
+Para encontrar el ticket: `ops_list({ project: "AI Factory", epica: "forms" })`
+devuelve >500 KB — el cliente lo vuelca a archivo; buscá ahí el título o
+`forms:response:<response_id>` en vez de leerlo entero.
+
+Si la nota `Adjunto:` no aparece en ~1 min: `forms_list_notifications({
+project_id: "68d1dd80-d6ba-43a6-888c-9faf791b2db7", include_logs: true })`
+— buscá la notificación webhook de tu `response_id` (un `429` reintentando es
+normal unos segundos si el adjunto llegó antes que el ticket). Como último
+recurso, poné el link firmado que te devuelve el paso 4 en una nota del
+ticket — fallback, no sustituto.
 
 ### Cómo se traduce tu elección de "Tipo" a comportamiento del factory
 
@@ -351,9 +413,9 @@ puede diferir — verificá el resultado, no lo asumas)*:
 | Tipo en el form | `ticket_type` | `dispatch_mode` derivado | Cadena |
 |---|---|---|---|
 | `Bug` | `bug` | `factory` | `full`: analyst → architect → implementor → tester → reviewer |
+| `GAP` | `gap` | `factory` | `full` (fila agregada en `ops_53_intake_mapping_gap`) |
 | `Soporte` | `gap` | `factory` | `full` (ADR-0137 eliminó el pipeline `lite`) |
-| `Mejora` | `feature` | `manual` (no hay `plan_ref` en un intake) | **ninguna** — queda en `backlog` esperando definición humana |
-| `Nueva_funcionalidad` | `feature` | `manual` | ídem |
+| `Nueva_funcionalidad` | `feature` | `manual` (no hay `plan_ref` en un intake) | **ninguna** — queda en `backlog` esperando definición humana |
 | (sin match) | `NULL` | ausente ⇒ `manual` | ninguna |
 
 **Si querés que el reporte fluya solo al factory, el tipo tiene que resolver
@@ -574,8 +636,10 @@ bug del ticket.
 4. Enviá `forms_submit_private_response` con los 7 campos requeridos + la URL
    del repo oculta + el `form_version` recién leído (§B.2). Guardá el
    `response_id`.
-5. Adjuntá evidencia sobre ese `response_id` (`forms_begin_attachment_upload`
-   + `forms_finish_attachment_upload`).
+5. Adjuntá evidencia sobre ese `response_id` (§B.2.1: link de subida humana
+   con `forms_request_attachment_upload` + `forms_get_attachment_upload`, o
+   PUT directo si tu cliente tiene egress a Blob) y verificá la nota
+   `Adjunto:` en el ticket.
 6. Verificá en el board que el ticket existe y **tiene subtasks**
    (§B.2 "Verificación obligatoria").
 7. Si no apareció o no clasificó: diagnosticá con `forms_list_notifications`
@@ -598,8 +662,12 @@ bug del ticket.
   — hay red (`ops_46` mapea la app al repo) pero solo para 6 apps sembradas;
   para cualquier otra el ticket nace sin `repo` y el analyst se auto-bloquea
   en el primer paso.
-- **Marcar `Mejora` para "que se arregle rápido"**: mapea a `feature`, no
-  despacha, y el ticket duerme en `backlog`.
+- **Marcar `Nueva_funcionalidad` para "que se arregle rápido"**: mapea a
+  `feature`, no despacha, y el ticket duerme en `backlog`. (`Mejora` ya no
+  existe en el form.)
+- **Mandar el archivo en base64 dentro del request**, o adjuntar con el link
+  y no llamar `forms_get_attachment_upload`: el adjunto no se registra y
+  nunca llega al ticket (§B.2.1).
 - **Pasar `custom_fields.dispatch_mode: "factory"` a mano** creyendo que
   "empuja" el ticket: suprime la derivación y saltea el gate.
 - **Crear la raíz sin `sprint_id`** con un sprint activo vigente →
