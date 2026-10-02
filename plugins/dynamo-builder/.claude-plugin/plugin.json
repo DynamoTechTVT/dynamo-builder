@@ -1,6 +1,6 @@
 {
   "name": "dynamo-builder",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Suite de playbooks cross-cliente para construir y operar sobre el ecosistema Dynamo vía sus tools MCP. Incluye forms-builder (diseñar/construir formularios en DynamoForms, ADR-20 + ADR-22), forms-legacy-migration (clonar un proyecto completo desde KontrolID a DynamoForms), analytics-builder (diseñar/construir dashboards en Dynamo Analytics vía analytics_*), forms-pdf-builder (PDF personalizado de un formulario: plantilla genérica u overlay sobre un PDF base con el formato del cliente) y bugs-agent (documentar una skill para cualquiera, y reportar bugs de forms al DynamoSupport vía MCP para que fluyan correctamente al factory). Provee /forms-builder, /forms-legacy-migration, /analytics-builder, /forms-pdf-builder y /bugs-agent.",
   "author": {
     "name": "Daniel Velez"
