@@ -375,11 +375,14 @@ forms_request_attachment_upload({
    `Adjunto: <nombre> (<mime>) — <URL firmada>` y deja el marcador
    `forms:attachment:<attachment_id>` en `links` (re-entregas no duplican).
    Verificalo con `ops_notes({ id })` (el worker de notificaciones corre cada
-   1 min). ⚠️ La URL firmada declara `se` a 7 días pero está firmada con una
-   *user delegation key* de 1 h (`ske`): en la práctica deja de abrir cuando
-   vence la key. Si el ticket se va a trabajar después, no confíes en ese link
-   — el adjunto sigue en la respuesta del form (`forms_get_attachment_upload`
-   / `forms_get_form` + la respuesta) y se puede re-firmar. *(forms-dynamo #1518 + ops-dynamo
+   1 min). ⚠️ **La URL firmada de la nota vale 1 hora** (decisión de Daniel,
+   2026-10-01; forms la firma dentro de la vida de la user delegation key, así
+   que abre la hora completa y ni un minuto más). Es para mirar el archivo al
+   triar, **no es almacenamiento**: si el ticket se trabaja después, el adjunto
+   sigue en la respuesta del form — pedile a una persona con acceso que lo
+   abra desde DynamoForms. *(Hoy no hay tool MCP que re-firme un adjunto ya
+   registrado: re-consultar `forms_get_attachment_upload` sobre un upload ya
+   `registered` devuelve `signed_url: null` — verificado 2026-10-01.)* *(forms-dynamo #1518 + ops-dynamo
    #1080, 2026-10-01. Antes de eso, todo adjunto subido después del submit
    quedaba en la respuesta pero **nunca** llegaba al ticket.)*
 
