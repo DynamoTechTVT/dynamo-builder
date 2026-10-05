@@ -989,6 +989,18 @@ no lo ofrece.
 
 **`calculation`** — opera sobre otros campos numéricos. Persiste incluso
 `hidden: true` (a diferencia de `info_text`) — ver R14.
+
+**Autoritativo en el servidor (ADR-0169).** Lo que ves en el navegador mientras
+llenás el form es solo una previsualización: el valor que efectivamente queda en
+`response_data` lo recalcula el servidor a partir de `calculation.operation` +
+`operands` en el momento del insert, no lo que mandó el cliente. Si un caller
+manda un valor propio para un componente `calculation` — por
+`forms_submit_public_response`, `forms_submit_private_response` o
+`forms_submit_task_response`, sea API o MCP — ese valor se **ignora**: el
+servidor siempre recalcula y sobreescribe con su propio resultado. No asumas que
+podés inyectar o corregir a mano un total vía API/MCP — para cambiar el
+resultado hay que corregir los `operands` (los campos de origen), nunca el
+`calculation` en sí.
 ```json
 {
   "id": "comp-total", "type": "calculation", "label": "Total", "required": false,
