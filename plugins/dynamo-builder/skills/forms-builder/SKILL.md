@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) via forms_* MCP tools for any Dynamo client/project, or translating an XLSForm (ODK/KoBo/Smap/KontrolID) into one — including pulldata/search() lookups mapped to shared resources. Covers the 27 field types, the 4 intake typologies (public, private, bulk upload, task template) and every integration: shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist, for a zero-context agent building a production-quality form end-to-end.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project: the 27 field types, the 4 intake typologies (public, private, bulk upload, task template), shared resources, task templates, PK and activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist for a zero-context agent building a production-quality form end-to-end. Translating an XLSForm (ODK/KoBo/Smap) into DynamoForms is NOT done here: use the xlsform-translator skill, which targets this document.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -65,8 +65,8 @@ tenés que tener resuelto ANTES de llamarlas.
 
 | Categoría | Tools | Notas |
 |---|---|---|
-| Form (CRUD) | `forms_create_form`, `forms_get_form`, `forms_list_forms`, `forms_update_form`, `forms_copy_form`, `forms_delete_form`, `forms_list_schema_versions` | `forms_update_form.patch` es whitelist estricta: `title, description, schema, is_public, status, folder_id, is_favorite`. Cualquier otro campo se **rechaza**, no se ignora. `forms_create_form` además acepta `folder_id`, y rechaza un schema con `groups:[]` **y** `components:[]` ("Schema vacío no permitido"). `forms_list_schema_versions` lee los snapshots inmutables (`form_schema_versions`, escritos por trigger en cada UPDATE de `forms.schema`) — **no restaura**: restaurar es un `forms_update_form` explícito con el `schema_snapshot` que leíste. `forms_delete_form` es la única operación que borra un form — ver callout debajo de los gaps. `patch.schema` acepta además `systemManaged: { default? }` por componente: el campo SOLO lo escriben las cascadas (§4.12); exige que el form ya tenga PK. |
-| Carpetas | `forms_list_folders`, `forms_create_folder`, `forms_update_folder`, `forms_delete_folder` | Mover un form a una carpeta: `forms_update_form({ patch: { folder_id } })`. `forms_delete_folder` pide `expected_name` y por defecto rechaza si no está vacía; con `force:true` el contenido SUBE un nivel (nunca borra forms). La UI ordena por nombre: prefijos `1.`, `2.` fijan el orden. En la raíz no hay unicidad de nombre: listá antes de crear para no duplicar al reintentar. |
+| Form (CRUD) | `forms_create_form`, `forms_get_form`, `forms_list_forms`, `forms_update_form`, `forms_copy_form`, `forms_delete_form`, `forms_list_schema_versions` | `forms_update_form.patch` es whitelist estricta: `title, description, schema, is_public, status, folder_id, is_favorite`. Cualquier otro campo se **rechaza**, no se ignora. `forms_create_form` además acepta `folder_id`, y rechaza un schema con `groups:[]` **y** `components:[]` ("Schema vacío no permitido"). `forms_list_schema_versions` lee los snapshots inmutables (`form_schema_versions`, escritos por trigger en cada UPDATE de `forms.schema`) — **no restaura**: restaurar es un `forms_update_form` explícito con el `schema_snapshot` que leíste. `forms_delete_form` es la única operación que borra un form — ver callout debajo de los gaps. `patch.schema` acepta además, por componente, `systemManaged: { default? }` (§3.9.2) y `clearWhenHidden: true` (§3.9.1). Ambos se validan en la tool; `systemManaged` exige que el form ya tenga PK, así que **no se puede declarar en `forms_create_form`**: el orden es `forms_create_form` (sin `systemManaged`) → `forms_set_form_pk` → `forms_update_form` con `systemManaged`. |
+| Carpetas | `forms_list_folders`, `forms_create_folder`, `forms_update_folder`, `forms_delete_folder` | Mover un form a una carpeta: `forms_update_form({ patch: { folder_id } })`. `forms_delete_folder` pide `expected_name` y por defecto rechaza si no está vacía; con `force:true` el contenido SUBE un nivel (nunca borra forms). La UI ordena por nombre: prefijos `1.`, `2.` fijan el orden. Dos carpetas no pueden llamarse igual en el mismo nivel, **ni en la raíz** (`23505 "Ya existe una carpeta llamada …"`): un reintento falla, no duplica. La carpeta (y el padre) tiene que ser del mismo proyecto (`42501`, indistinguible de "inexistente"), y no se puede mover dentro de sí misma (`22023`). `force:true` en delete también da `23505` si al subir el contenido choca un nombre. |
 | Modo y PK | `forms_set_form_mode`, `forms_set_form_pk` | Van por su propia tool — **NO** entran en el patch de `forms_update_form`. |
 | Analytics | `forms_set_form_analytics` | Flag simple `forms.has_analytics`. |
 | Consentimiento | `forms_list_consent_purposes`, `forms_set_form_consent_config`, `forms_get_consent_status`, `forms_list_consent_records`, `forms_record_client_attestation` | Catálogo cerrado de finalidades — no se crean finalidades nuevas por acá. |
@@ -77,11 +77,19 @@ tenés que tener resuelto ANTES de llamarlas.
 | Roles y accesos | `forms_list_project_roles`, `forms_create_project_role`, `forms_delete_project_role`, `forms_set_user_role`, `forms_list_form_roles`, `forms_set_form_role`, `forms_list_menu_access`, `forms_grant_menu_access`, `forms_set_responses_level` | Lo que antes era UI-only (pantalla "Roles del Proyecto" y tab "Control de Acceso" del form). Ver §4.9. |
 | Cascadas entre forms | `forms_list_cascade_rules`, `forms_set_cascade_rule`, `forms_preview_cascade`, `forms_list_cascade_log` | Al guardar una respuesta del form A, versiona respuestas vivas del form B enlazadas. §4.12. |
 | Reglas programadas | `forms_list_schedule_rules`, `forms_set_schedule_rule`, `forms_run_schedule_rules`, `forms_list_schedule_runs`, `forms_list_schedule_occurrences`, `forms_void_schedule_occurrence` | Motor diario (cadencias por fecha ancla o calendario). §4.13. |
-| Respuestas | `forms_list_form_responses`, `forms_deactivate_responses` | Baja lógica, nunca borrado físico; sin operación inversa por MCP. `reason` es OBLIGATORIO (no vacío tras trim) y **efecto colateral no opcional**: las tareas vinculadas en "Pendiente"/"En Progreso" pasan a "Rechazado" en la misma transacción. `forms_list_form_responses` tiene tope duro de 500 (default 50) y devuelve `response_data` completo — paginá con `offset`/`since`, no vuelques PII de más al contexto. |
-| Envío de respuestas | `forms_submit_public_response`, `forms_submit_private_response`, `forms_submit_task_response` | Solo `response_data` — nunca adjuntos/firma/ubicación inline (se rechaza cualquier `data:` URL). Los dos primeros aceptan `form_version` (leelo de `forms_get_form(...).current_version`): es el guard de staleness que rechaza el envío si el schema cambió entre que lo leíste y que enviaste. `forms_submit_task_response` recibe `task_id` (no `form_id`) y cierra la tarea como "Completado" en la MISMA transacción. |
+| Respuestas | `forms_list_form_responses`, `forms_deactivate_responses` | Baja lógica, nunca borrado físico; sin operación inversa por MCP. `reason` es OBLIGATORIO (no vacío tras trim) y **efecto colateral no opcional**: las tareas vinculadas en "Pendiente"/"En Progreso" pasan a "Rechazado" en la misma transacción. `forms_list_form_responses` tiene tope duro de 500 (default 50) y devuelve `response_data` completo — paginá con `offset`/`since`, no vuelques PII de más al contexto. **Lo que ves depende de tu nivel de Respuestas** (§4.9): sin nivel `viewer`/`general` solo ves las TUYAS (`none` = solo lo propio), así que un conteo bajo puede ser falta de permiso y no falta de datos. `only_active` (default `true`); `only_active:false` incluye las dadas de baja. |
+| Envío de respuestas | `forms_submit_public_response`, `forms_submit_private_response`, `forms_submit_task_response` | Solo `response_data` — que tiene que ser un **objeto JSON** (un array, un escalar o `null` se rechaza con `22023 RESPONSE_DATA_NOT_OBJECT`) — nunca adjuntos/firma/ubicación inline (se rechaza cualquier `data:` URL). Los dos primeros aceptan `form_version` (leelo de `forms_get_form(...).current_version`): es el guard de staleness que rechaza el envío si el schema cambió entre que lo leíste y que enviaste. `forms_submit_task_response` recibe `task_id` (no `form_id`), cierra la tarea como "Completado" en la MISMA transacción, devuelve `submitted_after_due` y **no valida la ventana de disponibilidad del form**. Qué calcula y qué NO valida el servidor en estos envíos: ver el bloque "Envío por MCP/API" debajo. |
 | Adjuntos / storage | `forms_begin_attachment_upload` + `forms_finish_attachment_upload` (recomendada por defecto), `forms_submit_attachment` (solo archivos triviales), `forms_request_attachment_upload` + `forms_get_attachment_upload` (una persona sube por su navegador), `forms_get_attachment_delivered_links` | Las tres primeras operan sobre una `form_response_id` **ya enviada**. La vía de link humano sirve para clientes sin salida a `*.blob.core.windows.net` (p.ej. claude.ai) y admite modo borrador, antes de enviar (§4.6). |
 | Diagnóstico QA | `forms_get_pdf_access_token` | Inerte en PROD (flag apagado): devuelve 42501 incluso a un global-admin. |
 | Sesión | `dynamo_session_status` | No es `forms_*` — vive en el namespace `dynamo_*`, cubre los 4 dominios. |
+
+**Paginación.** Todos los `forms_list_*` paginan (default 20-50). Si el resultado llega exacto al
+límite, pedí la página siguiente antes de concluir. Topes: `forms_list_task_templates` y
+`forms_list_tasks` default 50 / tope 200 (filtros `folder_id`/`is_active`/`source_form_id`/
+`target_form_id` y `overdue`); `forms_list_schema_versions` default 20 / tope 100
+(`include_snapshot`, `version_number`, `offset`); `forms_list_consent_records` tope 500;
+`forms_list_cascade_log` tope 200; `forms_list_schedule_occurrences` tope 500
+(`include_voided`); `forms_list_schedule_runs` tope 200.
 
 **⚠️ `skip_notifications` en `forms_submit_private_response`** (default `false`, **solo
 global-admin** — la RPC devuelve `NO_PERMISSION` si lo pedís sin serlo): existe por un
@@ -107,6 +115,28 @@ deducibles del nombre:
    legal pasa a ser la atestación del cliente (`forms_record_client_attestation`,
    §4.8). No lo uses en loop sobre un form con consentimiento configurado sin haber
    registrado antes la atestación.
+
+**Envío por MCP/API (`forms_submit_*`): qué hace el servidor y qué NO.** Un agente que
+envía por MCP no pasa por el navegador, así que todo lo que el navegador hacía por él
+tiene que hacerlo él mismo:
+
+- **Recalcula y PISA** en todo envío (UI, MCP, API o carga masiva) los `calculation`,
+  `conditional` y `age`: el valor que mandes para esos tipos se ignora (§3.8, §3.9).
+- **NO resuelve el `dynamicContent` de un `info_text`** (lookups a shared_resource,
+  `form_component`). Si el form tiene un `conditional`, un `calculation` o una PK que lee
+  un `info_text` dinámico, **tenés que mandar vos el valor ya resuelto de ese `info_text`**
+  en `response_data`; si no, el derivado cae a su `defaultValue`/0 y la PK sale vacía,
+  sin error. Un `info_text` **estático** ausente sí se completa desde `schema.content`.
+  Excepción: los `info_text` `form_component`/`value` de filas nacidas de una cascada
+  (§4.12) sí se recalculan en el servidor. `[no verificado en vivo]`: la lectura de código
+  dice que el `conditional` cae al default y la PK queda NULL; probalo en QA antes de
+  prometerlo.
+- **NO valida `required` ni `blockingRules`**: ambos son del navegador (y `required`
+  también de la carga masiva, `validate_bulk_upload_row`). Mandá todos los obligatorios y
+  respetá las reglas de bloqueo por tu cuenta. (Verificado en código: el único chequeo SQL
+  de `required` está en `validate_bulk_upload_row`; ninguna RPC de envío lo tiene.)
+- **SÍ valida**: la forma de `response_data` (objeto), `maxLength`/`minValue` (§3.1, §3.8),
+  `systemManaged` (§3.9.2) y aplica `clearWhenHidden` (§3.9.1).
 
 **Gaps conocidos de superficie MCP** (no inventar workarounds — avisar al usuario y,
 si hace falta, que lo resuelva un admin desde la UI):
@@ -145,7 +175,8 @@ si hace falta, que lo resuelva un admin desde la UI):
 - **`test_mode_enabled`** (toggle "Modo prueba" del tab "Información Básica" —
   desactiva la validación de campos obligatorios para poder probar un form sin
   llenarlo completo) — `forms_get_form` lo devuelve en lectura, pero no está en
-  la whitelist de `forms_update_form.patch` ni tiene tool propia. Si el pedido lo
+  la whitelist de `forms_update_form.patch` ni tiene tool propia. Además de los
+  obligatorios, también desactiva el gate de `link_required` (§3.5). Si el pedido lo
   necesita, avisá que es UI-only.
 
 **⚠️ `forms_delete_form` — la operación más destructiva de la superficie.**
@@ -233,7 +264,7 @@ sin dejar datos huérfanos (ver R10/R11).
 | Tipología | Tool de envío | Cuándo usarla |
 |---|---|---|
 | **Form público** (`is_public: true`) | `forms_submit_public_response` | Captura externa sin cuenta: encuestas, formularios de clientes/proveedores externos, landing de registro. Respuestas quedan `is_anonymous=true, user_id=NULL`. |
-| **Form privado** | `forms_submit_private_response` | Operación interna con control de acceso: el caller necesita ser global-admin, project-admin, o tener un rol que el form exige en `form_roles`. ⚠️ Sobre "form sin roles" hay una **inconsistencia real entre ENVIAR y VER** un form privado — no asumas que se comporta igual en ambos sentidos, ver el callout en §4.9. |
+| **Form privado** | `forms_submit_private_response` | Operación interna con control de acceso: el caller necesita ser global-admin, project-admin, tener un rol que el form exige en `form_roles`, o tener una tarea asignada sobre ese form. Un form privado **sin `form_roles`** ya no acepta a cualquier miembro del proyecto, ni al ver ni al enviar (§4.9). |
 | **Carga masiva (bulk upload)** | (UI/wizard — no hay tool MCP dedicada a bulk; para un lote vía agente el camino es `forms_submit_private_response` en loop con `skip_notifications: true`) | Migrar histórico de un sistema legado, o cargar en lote datos que ya existen en otro formato. Ver la lista EXACTA de tipos excluidos abajo. |
 | **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
 
@@ -288,8 +319,8 @@ de flag `conditional` (con `hidden: true`, por R1), y el select visible se
 condiciona a ESE flag — nunca al valor del propio select (sería circular).
 
 **El flag TIENE que ser un `type: "conditional"`, no el `info_text` oculto
-directo** — ver R5: un `conditional` sí puede leer un `info_text` oculto (excepción
-implementada y en `main`), pero un `conditionalDisplay` apuntado directo al
+directo** — ver R5: un `conditional` sí puede leer un `info_text` oculto (R5, caso 4),
+pero un `conditionalDisplay` apuntado directo al
 `info_text` oculto lee `undefined` para siempre.
 
 ### R3 — Los `groups` SÍ soportan `conditionalDisplay` — [accionable]
@@ -314,44 +345,58 @@ fuente automática que ya usa R2. Al revisar un schema: cualquier
 `select` que a su vez tiene `conditionalDisplay` es señal de que puede estar
 leyendo un valor que todavía no tuvo chance de llenarse.
 
-### R5 — Cuándo resuelve su `dynamicContent` un `info_text` OCULTO — [accionable; el gap original ya está resuelto en `main`]
+### R5 — Cuándo resuelve (y cuándo persiste) su `dynamicContent` un `info_text` OCULTO — [accionable]
 
 Un `info_text` **oculto** (`hidden: true` o `hiddenOnMobile` en viewport móvil) NO
 resuelve su `dynamicContent` por default: no se le pide nada al shared_resource y su
-valor no existe para nadie. Resuelve **solo** en estos 4 casos (todos verificados en
-`src/components/forms/form-renderer/FormRenderer.tsx`, `loadDynamicContent`):
+valor no existe para nadie. Resuelve **solo** en estos 6 casos (verificados en código,
+`FormRenderer.tsx`, `loadDynamicContent`):
 
 1. Es el **`pk_field_id`** del form.
-2. Es referenciado como `dataSource` (`sourceType: 'form_component'`) por OTRO
+2. Es **columna de un `shared_resource`** cuyo `source_form_id` es este form
+   (`column_mapping`). **No aplica en forms públicos**: `master_data` no es legible por
+   el rol anónimo, así que el fetch se saltea de entrada y cae, fail-closed, al
+   comportamiento de siempre (no resuelve).
+3. Es referenciado como `dataSource` (`sourceType: 'form_component'`) por OTRO
    `info_text` que sí está **visible** (#996).
-3. Es referenciado como **`conditional.branches[].condition.fieldId`** de algún
-   componente `type: "conditional"` (#2927).
-4. Es **columna de un `shared_resource`** cuyo `source_form_id` es este form
-   (`column_mapping`) — ver R14. **No aplica en forms públicos**: `master_data` no
-   es legible por el rol anónimo, así que el fetch se saltea de entrada y el
-   comportamiento cae, fail-closed, al de siempre (no resuelve).
+4. Es referenciado como **`conditional.branches[].condition.fieldId`** de un componente
+   `type: "conditional"` (#2927).
+5. Es **operando `field` de un `calculation`**.
+6. Es el **`value` o el `defaultValue` de tipo `field`** de un `conditional` (#5892).
 
-**El caso 3 es el fix del gap histórico y YA ESTÁ EN `main`** (verificado contra
-`origin/main` y `origin/qa`): un `conditional` SÍ puede leer un `info_text` oculto.
-Una vez resuelto, el valor se espeja a `formData` (#2863), así que también lo ven
-los `conditionalDisplay` y las `blockingRules`.
+**Persistencia.** En los casos 1, 2, 4, 5 y 6 el `info_text` oculto, además de resolver,
+**se persiste** en `response_data` (el gate se llama `mustPersistHidden` y se calcula del
+schema: `isPkComponent || isSharedResourceColumn || isDerivedValueSource`). El caso 3
+resuelve pero NO persiste. Los casos 4, 5 y 6 no dependen de ningún fetch, así que corren
+también en forms públicos; el caso 2 no.
+
+Una vez resuelto, el valor se espeja a `formData` (#2863), así que también lo ven los
+`conditionalDisplay` y las `blockingRules`.
 
 **Lo que sigue sin funcionar — el caso que hay que evitar al diseñar:** un
 `info_text` oculto referenciado ÚNICAMENTE desde `conditionalDisplay.controlledBy`
-(o desde la condición de una `blockingRule`) **no entra en ninguna de las 4
-excepciones** → nunca resuelve → el consumidor lee `undefined` para siempre. El
-síntoma es traicionero: con `not-equals "Sin datos"`, `undefined` da verdadero, así
-que el campo queda SIEMPRE visible y el primer caso de prueba "pasa" sin probar
-nada.
+(o desde la condición de una `blockingRule`) **no entra en ninguno de los 6 casos** →
+nunca resuelve ni persiste → el consumidor lee `undefined` para siempre. El síntoma es
+traicionero: con `not-equals "Sin datos"`, `undefined` da verdadero, así que el campo
+queda SIEMPRE visible y el primer caso de prueba "pasa" sin probar nada.
 
-**Patrón correcto:** interponer un `type: "conditional"` (excepción 3) que lea el
-`info_text` oculto, y condicionar la UI contra ESE `conditional` — nunca contra el
-`info_text` oculto directo. Es exactamente el patrón de R2/R8.
+**Patrón correcto:** interponer un `type: "conditional"` (caso 4) que lea el `info_text`
+oculto, y condicionar la UI contra ESE `conditional` — nunca contra el `info_text`
+oculto directo. Es exactamente el patrón de R2/R8.
+
+> `[no verificado en vivo]` En un form PÚBLICO, el lookup de opciones de un `select` (y todo
+> `dynamicContent`) contra un `shared_resource` puede fallar: el rol anónimo no lee
+> `master_data` (caso 2). Probalo antes de prometerlo.
+>
+> `[no verificado en vivo]` La lista de 6 casos y la persistencia salen de leer el
+> renderer, no de una prueba en QA. Antes de apoyar un diseño en los casos 5 y 6 (o en la
+> persistencia en un form público), armá el caso mínimo, envialo desde la UI y leé con
+> `forms_list_form_responses` que el `info_text` oculto quedó en `response_data`.
 
 > Y cuidado con la asimetría: para `blockingRules` el evaluador además exige que el
 > controlador esté **visible ahora mismo** (`isComponentDisplayed`), con la excepción
-> explícita de `calculation` y `conditional` (auto-calculados: su `hidden` se ignora).
-> O sea: un `info_text` oculto **nunca** puede disparar una blocking rule, un
+> explícita de `calculation`, `conditional` y `age` (auto-calculados: su `hidden` se
+> ignora). O sea: un `info_text` oculto **nunca** puede disparar una blocking rule, un
 > `conditional` oculto **sí**. Ver §4.10.
 
 ### R6 — Bug de `.single()` en operaciones `first`/`last` — [informativo, ya corregido]
@@ -408,9 +453,9 @@ fijo), un `type: "conditional"` que evalúa contra ESE raw, y el `info_text` vis
 condicionado contra el `conditional`.
 
 ⚠️ **No condiciones el visible contra el raw oculto directamente**: por R5, un
-`info_text` oculto solo resuelve si algo de la lista de 4 excepciones lo referencia,
-y `conditionalDisplay.controlledBy` **no** es una de ellas. El `conditional`
-intermedio es lo que hace que el raw resuelva (excepción 3) — no es una capa
+`info_text` oculto solo resuelve si algo de la lista de 6 casos lo referencia,
+y `conditionalDisplay.controlledBy` **no** es uno de ellos. El `conditional`
+intermedio es lo que hace que el raw resuelva (R5, caso 4) — no es una capa
 decorativa, es el mecanismo.
 
 ```json
@@ -477,7 +522,7 @@ decorativa, es el mecanismo.
 }
 ```
 
-> El `raw` oculto resuelve porque el `conditional` lo referencia (R5, excepción 3);
+> El `raw` oculto resuelve porque el `conditional` lo referencia (R5, caso 4);
 > el `conditional` se espeja a `formData` (#2863) y por eso el `conditionalDisplay`
 > del visible lo ve. Si cambiás cualquiera de las tres piezas, verificá la cadena
 > completa: construila una vez en la UI y comparala con `forms_get_form`.
@@ -507,7 +552,7 @@ terminado hasta tener las CUATRO piezas:
 | 1 | **Principal** | El form de alta/edición — `forms_create_form` |
 | 2 | **PK** | `forms_set_form_pk(form_id, pk_field_id)` — el componente cuyo valor identifica la fila |
 | 3 | **Prefill** | `forms_set_form_pk(form_id, pk_field_id, pk_prefill_enabled: true)` — editar en vez de duplicar |
-| 4 | **Baja + reactivación** | Dos forms nuevos con `forms_set_form_mode(form_id, "deactivation" \| "activation", { targetFormId: <principal>, pkFieldId: <selector propio> })`. El de reactivación muestra una lista nativa que ignora su schema — ver §4.3.1 para que esa lista sea legible |
+| 4 | **Baja + reactivación** | Dos forms nuevos con `forms_set_form_mode(form_id, "deactivation" \| "activation", { targetFormId: <principal>, pkFieldId: <selector propio>, displayFields: [...] })`. El de reactivación muestra una lista nativa que ignora su schema — ver §4.3.1: `displayFields` hace que esa lista sea legible |
 
 Reglas derivadas:
 
@@ -518,9 +563,17 @@ Reglas derivadas:
   `pk_field_id` del principal. Si apuntan a campos distintos, el valor enviado
   nunca matchea la fila destino: baja/reactivación quedan silenciosamente
   inertes.
-- Un maestro sin el kit se degrada solo: sin PK/prefill se duplica en vez de
-  corregirse; sin baja, lo retirado sigue ofreciéndose en todos los forms
-  consumidores.
+- Un maestro sin el kit se degrada solo: sin PK cada envío es una fila nueva
+  (duplica en vez de corregirse); sin prefill el usuario no ve los datos
+  existentes al tipear la clave; sin baja, lo retirado sigue ofreciéndose en todos
+  los forms consumidores.
+- **Con PK configurada, un alta con una clave que ya existe activa NO duplica:
+  reemplaza la fila vieja** (la da de baja), **haya o no prefill**, por cualquier
+  camino (UI, MCP, M2M, offline, carga masiva); y **rechaza** (`Rechazado`) las
+  tareas `Pendiente`/`En Progreso` que colgaban de la versión vieja. Un valor de PK
+  vacío no versiona. `pk_prefill_enabled` solo decide si el formulario precarga los
+  datos existentes al tipear la clave. La política de conflicto se elige con
+  `pk_conflict_mode` (§4.3).
 - **Los catálogos chicos NO son excepción.** Son maestros; llevan el kit igual.
 - **`pk_prefill_enabled` y `offline_enabled` no combinan** — el sistema offline
   solo soporta el modo de llenado normal. Si el pedido arma un maestro con prefill
@@ -528,7 +581,7 @@ Reglas derivadas:
   principal funcione offline, avisá el conflicto explícitamente. Ver §4.11.
 - `form_mode` acepta un tercer valor, `"activation"` (dar de alta/reactivar un
   registro en otro form), simétrico a `"deactivation"` — mismo `form_mode_config`
-  shape `{ targetFormId, pkFieldId }`. Para volver a `"standard"` mandá
+  shape `{ targetFormId, pkFieldId, displayFields? }` (§4.3.1). Para volver a `"standard"` mandá
   `form_mode_config: null` explícito (es lo que hace la UI al cambiar de modo);
   para quitar la PK, `pk_field_id: null`.
 - **`forms_set_form_pk` valida contra el schema real:** un `pk_field_id` que no sea
@@ -569,6 +622,16 @@ tabla dinámica (snake_case sanitizado, derivado del label). Todo lo que apunta 
 `dynamicFilter.field`, `dynamicContent.dataSources[].fields[]`, y el `column` de
 `forms_check_shared_resource_values`— usa los **values**, nunca las keys.
 
+**No existe una columna `id` utilizable.** Las columnas disponibles son SOLO los values de
+`column_mapping`: la tabla espejo tiene un `id` uuid interno, pero el servicio lo rechaza
+("Campo 'id' no disponible en el recurso") y además cambiaría en cada repoblado o reenvío
+por PK. Para el `valueField` usá la columna de negocio estable, normalmente la del
+`pk_field_id` del maestro (p. ej. `"codigo"`).
+
+En `column_mapping` ignorá la clave `_truncated_info`: indica que algún nombre de columna
+se truncó por longitud. Un label muy largo produce una columna truncada: preferí labels
+cortos en los maestros.
+
 `master_data` lleva además `field_labels` (mapping paralelo `field_id → label
 humano`), agregado para que la UI no tenga que capitalizar el nombre de columna. **No
 cambia nada de lo anterior**: el nombre físico de columna sigue derivándose del label
@@ -592,8 +655,8 @@ que sincroniza; **no** cubre cambios de `response_data`.
 **La baja también se refleja (verificado en PROD, 2026-09-16):** tras
 `forms_deactivate_responses` (o un form `deactivation`) la fila **sale** de TODOS los
 shared_resources del form (comprobado con `forms_check_shared_resource_values`: el valor
-pasa a `exists:false`). Y como el prefill por PK hace baja de la respuesta vieja +
-inserción de la nueva, **reenviar con la misma PK sí actualiza el maestro** — es la vía
+pasa a `exists:false`). Y como un alta con una PK ya activa hace baja de la respuesta vieja +
+inserción de la nueva (con o sin prefill, R10), **reenviar con la misma PK sí actualiza el maestro** — es la vía
 por MCP para corregir filas existentes sin repoblar desde la UI.
 
 **Regla:** todo backfill sobre filas ya cargadas se cierra **repoblando el
@@ -605,34 +668,38 @@ del maestro, no contra `form_responses`.
 Orden seguro: backfill → repoblar → reconciliar referencias → verificar contra el
 maestro.
 
-### R14 — Un campo interno calculado que es columna de maestro NO puede ser `info_text` oculto — [accionable]
+### R14 — Qué persiste estando oculto, y cómo modelar un campo interno que es columna de maestro o clave compuesta — [accionable]
 
-La plataforma borra del `response_data` los `info_text` ocultos al enviar
-(comportamiento correcto para un texto decorativo). Si ese componente está mapeado
-como columna de un maestro, la columna queda vacía para siempre — sin ningún error:
-el lookup que filtre por ella simplemente devuelve 0 filas.
+El `response_data` no guarda los `info_text` ocultos (son texto decorativo), salvo los
+que entran en los casos de persistencia de R5 (PK, columna de maestro, o fuente de un
+derivado: controlador/valor/default de un `conditional` u operando de un `calculation`).
+Un `info_text` oculto que NO está en esa lista y se mapea como columna de un maestro deja
+la columna vacía para siempre, sin ningún error: el lookup que filtre por ella devuelve 0
+filas.
 
-Tipos que SÍ persisten estando ocultos: **`conditional`, `calculation` y `age`**
+Tipos que persisten estando ocultos **siempre**: **`conditional`, `calculation` y `age`**
 (el renderer los marca como auto-calculados y les ignora el `hidden`,
-`conditionalDisplayUtils.ts:303`).
+`conditionalDisplayUtils.ts`, `isAutoComputed`).
 
-**Regla:** un campo interno que alimenta una columna de maestro se modela como
-`conditional` (o `calculation` si es numérico), nunca como `info_text` oculto.
+**Regla por defecto:** un campo interno que alimenta una columna de maestro se modela
+como `conditional` (o `calculation` si es numérico), no como `info_text` oculto.
 
-**La excepción existe, pero es frágil — no la elijas a propósito.** Hay un gate
-`mustPersistHidden` que sí persiste un `info_text` oculto cuando es el `pk_field_id`
-**o** cuando su `comp-id` está en el `column_mapping` de algún `shared_resource` cuyo
-`source_form_id` es este form. Dos condiciones la anulan y las dos son silenciosas:
-(a) **en un form público nunca se activa** — `shared_resources.master_data` no es
-legible por el rol anónimo, así que el fetch ni se intenta; (b) ante cualquier error
-(red, RLS) es **fail-closed**: vuelve al comportamiento viejo (no persiste). Además
-es el ÚNICO camino: el wizard de carga masiva también excluye los componentes
-`hidden` (§1.2), así que "se llena por bulk" no es una salida.
+**Clave compuesta oculta (`"{a}-{b}"`).** Un `conditional` solo devuelve un valor estático
+o el de UN campo — no concatena; el único armador de concatenaciones es `info_text` +
+`dynamicContent`. Pero como un `info_text` oculto leído por un `conditional` resuelve y
+persiste (R5, caso 6), la clave compuesta oculta SÍ se puede armar: un `info_text` oculto
+con `template: "{{a}}-{{b}}"` y un `conditional` con
+`defaultValue: { "type": "field", "fieldId": "<info_text>" }`. Persisten los dos.
+`[no verificado en vivo]`: está deducido del código; probalo en QA (envío desde la UI y
+lectura con `forms_list_form_responses`, también en un form público si aplica) antes de
+darlo por bueno. Y si la clave compuesta es la PK, rige R11 (campos `required`).
 
-**Límite conocido:** un `conditional` solo devuelve un valor estático o el de UN
-campo — no concatena. Una clave compuesta (`"{a}-{b}"`) no se puede construir hoy en
-ningún tipo que persista oculto; el único armador de concatenaciones es
-`info_text` + `dynamicContent` (con la fragilidad de arriba, o siendo el PK).
+**La vía "columna de maestro" (caso 2 de R5) es frágil — no la elijas a propósito.** Dos
+condiciones la anulan y las dos son silenciosas: (a) **en un form público nunca se
+activa** — `shared_resources.master_data` no es legible por el rol anónimo, así que el
+fetch ni se intenta; (b) ante cualquier error (red, RLS) es **fail-closed**: vuelve al
+comportamiento viejo (no persiste). Además el wizard de carga masiva también excluye los
+componentes `hidden` (§1.2), así que "se llena por bulk" no es una salida.
 
 ### R15 — El prefill revierte lo HEREDADO, nunca lo capturado por el usuario — [informativo, ya corregido]
 
@@ -683,6 +750,20 @@ Cualquier `type` fuera de esa lista no existe — no lo inventes.
 Todo componente comparte: `id, type, label, required, hidden?, hiddenOnMobile?,
 groupId?, conditionalDisplay?, placeholder?, helpText?`.
 
+Propiedades adicionales reales (fuente: `FormComponent` en `FormBuilder.tsx`), cada una
+explicada en el tipo que corresponde:
+- `clearWhenHidden` (§3.9.1) y `systemManaged` (§3.9.2): validados en servidor.
+- `minValue` (solo `number`) y `maxLength` (`text`, `textarea`, `number`): validados en
+  servidor (§3.1, §3.8).
+- `selectionType: 'single' | 'multiple'`: el builder lo fija en `'multiple'` para
+  `checkbox`; en `select` habilita la selección múltiple.
+- `includeText`: aplica a `image_*` y también a `file_*`.
+- `currencyConfig.code` ∈ `'COP' | 'USD'` (§3.8).
+- `dataSource.filters` y `dynamicContent.dataSources[].filters` / `.staticFilter`:
+  filtros compuestos (§4.1).
+- `content` en `link_required`: texto del componente además de `linkRequiredConfig`.
+- `required` se fuerza a `false` en `auto_id` y `age` (los genera el servidor).
+
 **`hiddenOnMobile`** es un modificador poco conocido y muy útil: se comporta
 EXACTAMENTE como `hidden` pero solo cuando el viewport es < 768px — no se renderiza,
 se excluye de validación y no controla condicionales. Aplica también a `FormGroup`.
@@ -693,26 +774,40 @@ para que el mismo form no dé una PK distinta en móvil.
 ### 3.1 Texto libre
 
 **`text`** — Texto Normal. `maxLength` 300 por default del builder al agregar el
-componente (`FormBuilder.tsx:410-417`) — editable, no es un tope de plataforma.
+componente (`FormBuilder.tsx:472-480`, `FormComponentEditor.tsx:100-104`) — editable, no es un tope de plataforma.
 Input de una línea.
 ```json
 { "id": "comp-nombre-completo", "type": "text", "label": "Nombre completo", "required": true, "maxLength": 300, "placeholder": "Ej: Juana Pérez" }
 ```
 
-`text` acepta además `textConfig` — validación por patrón, con máscara de entrada:
+`text` acepta además `textConfig` — patrón (aviso visual, no bloqueante) y máscara de referencia:
 ```json
 { "id": "comp-placa", "type": "text", "label": "Placa del vehículo", "required": true,
   "textConfig": { "presetId": "custom", "pattern": "^[A-Z]{3}[0-9]{3}$", "inputMask": "LLLNNN",
                   "validationMessage": "Formato esperado: 3 letras + 3 números", "examples": ["ABC123"] } }
 ```
-`inputMask` usa `L` = letra y `N` = número. `presetId` apunta a un preset del builder
-(o `"custom"`). Usalo en vez de validar a mano en un `conditional`.
+`inputMask` usa `L` = letra y `N` = número, pero **solo se muestra como placeholder**: no
+enmascara ni restringe lo que se tipea. `presetId` apunta a un preset del builder (o
+`"custom"`).
+
+**Cómo se evalúa `pattern`** (`FormRenderer.tsx:3285-3321`): `new RegExp(pattern).test(valor)`,
+sin flags y **sin anclar** — `"[A-Z]{3}"` acepta `"xxABCxx"`. Si querés match del valor
+completo, escribí `^…$` vos. Y es **solo un aviso visual** (texto rojo bajo el campo): no
+bloquea el envío, y ni el servidor, ni el MCP, ni la carga masiva lo validan. Para una
+validación que tenga que impedir el envío, usá una `blockingRule` (§4.10; también es solo
+cliente).
 
 **`textarea`** — Texto Grande. `maxLength` 1000 por default del builder
-(`FormBuilder.tsx:410-417`) — editable, no es un tope de plataforma. Multilínea.
+(`FormBuilder.tsx:477-480`) — editable, no es un tope de plataforma. Multilínea.
 ```json
 { "id": "comp-observaciones", "type": "textarea", "label": "Observaciones", "required": false, "maxLength": 1000 }
 ```
+
+**`maxLength` lo valida el SERVIDOR** (error `P0005 FIELD_MAX_LENGTH_EXCEEDED`, también por
+MCP) en `text`/`textarea` (caracteres) y en `number` (**dígitos**; default del builder: 10).
+En `phone` solo trunca en el navegador (si el schema trae `maxLength`) y en `email` no
+aplica. `minValue` (solo `number`) también se valida en el servidor; **no existe
+`maxValue`**.
 
 ### 3.2 Selección
 
@@ -738,17 +833,30 @@ siempre un **array**.
   "id": "comp-ciudad", "type": "select", "label": "Ciudad", "required": true,
   "dataSource": {
     "type": "shared_resource", "resourceId": "<uuid-recurso-ciudades>",
-    "valueField": "id", "labelField": "nombre",
+    "valueField": "codigo", "labelField": "nombre",
     "optionsOrder": "label_asc",
     "dynamicFilter": { "dependsOn": "comp-departamento", "field": "departamento_id", "filterMode": "exact" }
   }
 }
 ```
 
+`valueField` y `labelField` tienen que ser **values de `column_mapping`** (nombres físicos
+de columna derivados del label, R12): no existe una columna `id` utilizable (R12). El
+ejemplo usa `"codigo"` como el value estable de negocio (normalmente la columna del
+`pk_field_id` del maestro).
+
 **Qué tipos aceptan `dataSource`** (más de los que sugiere el toolbar): `select`,
-`radio`, `checkbox`, `user`, `number`, `email`, `currency`, `date`, `time`, `phone`.
-Un `dataSource` sobre `number`/`date`/etc. reemplaza el input libre por un selector
-contra el maestro.
+`radio`, `checkbox`, `number`, `email`, `currency`, `date`, `time`, `phone`, y además
+`user` y `role` (con otra semántica, ver abajo). En los primeros, un `dataSource`
+reemplaza el input libre por un selector contra el maestro: es la **fuente de opciones**.
+
+**En `user` y `role`, `dataSource` es un PREFILTRO**, no la fuente de opciones: restringe
+qué usuarios o roles del proyecto se ofrecen según un shared_resource (`valueField` = la
+columna que contiene el uuid). El campo sigue guardando el uuid del usuario o del rol,
+nunca un valor del maestro.
+
+`selectionType` en `checkbox` es siempre `"multiple"` (el builder lo fija); en `select`
+es opcional.
 
 `dataSource.optionsOrder` (`'source'` default = orden del recurso, `'label_asc'`,
 `'label_desc'`) fija el orden de las opciones al renderizar — un maestro sin orden
@@ -762,17 +870,25 @@ propio se ve aleatorio para el usuario si no lo declarás.
 
 **`image_single` / `image_multiple`** — suben a Storage. `maxImages` (solo
 multiple), `cameraOnly` (salta el diálogo galería/cámara y fuerza cámara trasera),
-`includeText` (agrega descripción por imagen).
+`includeText` (agrega descripción por imagen; también aplica a `file_*`). Defaults del
+builder al agregar el componente: `maxImages` 1 en `image_single` y 5 en `image_multiple`.
 ```json
 { "id": "comp-foto-evidencia", "type": "image_single", "label": "Foto de evidencia", "required": true, "cameraOnly": true, "includeText": false }
 ```
 
-**`file_single` / `file_multiple`** — suben a Storage. `maxFiles`,
-`acceptedFileTypes`.
+**`file_single` / `file_multiple`** — suben a Storage. `maxFiles` (default del builder: 1 en
+`file_single`, 5 en `file_multiple`), `acceptedFileTypes`.
 ```json
 { "id": "comp-soportes", "type": "file_multiple", "label": "Documentos de soporte", "required": false,
-  "maxFiles": 5, "acceptedFileTypes": ["application/pdf", "image/jpeg", "image/png"] }
+  "maxFiles": 5, "acceptedFileTypes": [".pdf", ".jpg", ".png"] }
 ```
+
+**`acceptedFileTypes` es una lista de EXTENSIONES con punto**, en minúscula (`[".pdf",
+".jpg", ".png"]`), **no de MIME types**. El validador del cliente arma `'.' + extensión`
+del nombre del archivo y exige que esté en la lista: con MIME types ahí, **todo archivo se
+rechaza** ("Tipo de archivo no permitido"). Default del builder: `[".pdf", ".docx",
+".jpg", ".png"]`. La allowlist de MIME de los containers (§4.6) es un límite aparte, del
+lado del upload.
 
 **Gotcha de UX:** `cameraOnly` solo respeta la cámara trasera en browsers mobile;
 en desktop igual abre el selector de archivos estándar — es comportamiento normal
@@ -785,7 +901,8 @@ masiva.
 (`attachment_type='signature'`), no en `response_data`. Vía MCP se diligencia con
 `forms_begin_attachment_upload` + `forms_finish_attachment_upload` usando
 `purpose: 'signature'`, que además escribe la URL en
-`response_data[original_field_id]` — indistinguible de una firma dibujada. Ver §4.6.
+`response_data[original_field_id]` — indistinguible de una firma dibujada. (Con
+`purpose: 'attachment'` el finish también escribe en `response_data`, ver §4.6.)
 ```json
 { "id": "comp-firma-responsable", "type": "signature", "label": "Firma del responsable", "required": true }
 ```
@@ -814,6 +931,26 @@ componente) y `dynamicContent.dataSources[].isImage` (si el valor resuelto es un
 URL de imagen, la auto-envuelve en `![alt](url)` antes de sustituir el placeholder,
 sin que el autor escriba el markdown).
 
+**Marcado de `content` y de `dynamicContent.template`:**
+- `**negrita**`
+- `[texto]{small|large|xlarge}` (tamaño)
+- `[[texto|url]]` (link en pestaña nueva)
+- `![alt](url){tokens}`, con tokens de tamaño `small|medium|large|full|Npx`, posición
+  `left|center|right` y `float-left|float-right`
+- `{left|center|right|justify}` al inicio de una línea (alineación)
+
+Al usarse como PK o valor plano se le quita el marcado (`extractInfoTextPkValue`). El PDF
+de layout custom **no** renderiza `info_text`.
+
+**Persistencia:** un `info_text` **visible** se guarda en `response_data` con su texto
+(estático o ya resuelto): cuenta para el tamaño de la respuesta y aparece en las
+exportaciones. Un `info_text` oculto solo se guarda en los casos de R5.
+
+**Filtros dentro de un `info_text`:** `dynamicContent.dataSources[]` acepta `staticFilter`
+y `filters` (compuestos, §4.1). Su `dynamicFilter` es solo `{ dependsOn, field }` (igualdad
+exacta, sin `filterMode`/`matchMode`): para `array_contains` o NIT dentro de un
+`info_text` usá `filters`.
+
 Dos whitelists más angostas que las de un `dataSource` normal (§4.1), propias
 de `dynamicContent.dataSources[]`:
 - **`dynamicFilter.dependsOn` de UN `info_text`** solo acepta como controlador
@@ -838,14 +975,15 @@ de `dynamicContent.dataSources[]`:
 **`link_required`** — "Hipervínculo de Acción": gate por clic. Si `required:
 true`, los componentes posteriores (en raíz o dentro del mismo grupo) quedan
 ocultos hasta que el usuario hace clic en el enlace. `linkRequiredConfig: { url:
-string; linkText: string }`.
+string; linkText: string }`; además acepta `content` (texto del componente).
 ```json
 { "id": "comp-terminos-servicio", "type": "link_required", "label": "Términos del servicio", "required": true,
   "linkRequiredConfig": { "url": "https://ejemplo.com/terminos", "linkText": "Leer términos y condiciones" } }
 ```
 Es el **único tipo que bloquea offline** por completo (§4.11): un solo
 `link_required` en el schema impide marcar el form como `offline_enabled`. Tampoco
-se soporta en carga masiva, ni es controlador elegible de blocking rules ni de
+se soporta en carga masiva (y el modo prueba, `test_mode_enabled`, también apaga su
+gate), ni es controlador elegible de blocking rules ni de
 `conditionalDisplay` (es presence-only, no almacena valor comparable).
 
 ### 3.6 Identidad y organización
@@ -966,7 +1104,9 @@ no lo ofrece.
 
 ### 3.8 Numérico y cálculo
 
-**`number`** — tres modos, no dos:
+**`number`** — tres modos, no dos (`numberConfig.mode`: `'manual' | 'count'`;
+`numberConfig.displayFormat`: `'plain' | 'percentage'`). Además `maxLength` (dígitos,
+default 10) y `minValue`, ambos validados en servidor (§3.1):
 
 - **Manual (default):** input libre. Con `numberConfig.displayFormat: "percentage"`
   se muestra al usuario como `N%` pero se almacena `N/100` (0–1) — usalo cuando el
@@ -990,7 +1130,7 @@ no lo ofrece.
   "numberConfig": { "mode": "count", "countSourceComponentId": "comp-items-elegidos" } }
 ```
 
-**`currency`** — con `currencyConfig`.
+**`currency`** — con `currencyConfig` (`code` solo `'COP' | 'USD'`).
 ```json
 { "id": "comp-valor-pagado", "type": "currency", "label": "Valor pagado", "required": true,
   "currencyConfig": { "code": "COP", "thousandSeparator": ".", "decimalSeparator": ",", "showSymbol": true } }
@@ -1026,8 +1166,9 @@ resultado hay que corregir los `operands` (los campos de origen), nunca el
 `HH:MM` 24h. `diffUnit` (`days | hours | minutes`, default `days`/`hours` según
 operación) fija la unidad del resultado de `datediff`/`timediff`.
 **Signo:** `datediff(a, b) = b − a` [verificado en PROD 2026-09-17]: con
-`a = fecha límite` y `b = fecha de cierre`, un cierre 1 día tarde da `1`. Si un
-operando está vacío, el resultado queda `""` (no `0`).
+`a = fecha límite` y `b = fecha de cierre`, un cierre 1 día tarde da `1`. En
+`datediff`/`timediff`, si un operando está vacío el resultado queda `""` (no `0`); solo
+aceptan `YYYY-MM-DD` y `HH:MM` (sin segundos).
 `displayFormat: 'currency'` reusa el `currencyConfig` del mismo componente para
 mostrar el resultado formateado (el storage siempre queda crudo/canónico).
 
@@ -1041,6 +1182,20 @@ mostrar el resultado formateado (el storage siempre queda crudo/canónico).
   }
 }
 ```
+
+**Vacíos, división y agregación (aritmética):**
+- En `add`/`subtract`/`multiply`/`divide`, un operando vacío o no numérico vale **0**
+  (`currency` se parsea con sus separadores). Un operando oculto por `conditionalDisplay`
+  también vale 0.
+- Dividir por 0 deja el resultado parcial como estaba (no da error ni infinito).
+- **Agregación sobre repetidores:** un `calculation` FUERA de un repetidor cuyo operando
+  vive DENTRO de uno **suma todas las instancias** — así se arma un "total" de ítems.
+  Dentro del mismo repetidor se calcula por instancia (array).
+- Validación al guardar el schema (servidor): se rechaza un `calculation` sin `operands`,
+  con un `fieldId` inexistente o con la config bajo `calcConfig` u otra clave parecida
+  (la clave es literal `calculation`).
+- Si lo envía un agente por MCP, el valor del `calculation` se ignora y se recalcula; no
+  hace falta (ni sirve) mandarlo (§0, "Envío por MCP/API").
 
 Para calcular una **edad en años** no se usa este patrón (`datediff` +
 `divide(365.25)`) — existe el tipo nativo `age` (§3.7.1). Este ejemplo sigue
@@ -1088,24 +1243,50 @@ Shape completo (`FormComponent.conditional`):
 - `outputType: "string" | "number"` — con `"number"`, `decimalPlaces` opcional
   redondea el resultado.
 - **Límite conocido** (ver R14): una rama solo devuelve un valor estático o el
-  de UN campo — no concatena. Para una clave compuesta (`"{a}-{b}"`) no alcanza
-  con `conditional`.
+  de UN campo — no concatena. Para una clave compuesta (`"{a}-{b}"`) el
+  `conditional` solo no alcanza: se arma con un `info_text` oculto + `conditional`
+  con `defaultValue` `type: "field"` (R14).
 
-⚠️ **Los DOS juegos de operadores del motor no son el mismo — es la confusión más
-cara del schema:**
+⚠️ **Hay CINCO vocabularios de operadores y no son intercambiables** — guion
+(`not-equals`) vs guion bajo (`not_equals`) vs abreviado (`neq`). Es la confusión más
+cara del schema. Usá el de la tabla según DÓNDE vaya la condición:
 
-| Dónde | Campo | Operadores válidos |
-|---|---|---|
-| `conditional.branches[].condition` | `operator` | `equals · not-equals · contains · not-empty · greater-than · less-than · gte · lte · in` |
-| `conditionalDisplay` y `blockingRules[].conditions[]` | `showWhen` | `equals · not-equals · contains · not-contains · not-empty · is-empty · greater-than · less-than · all-selected · not-all-selected` |
+| Dónde | Operadores válidos (grafía exacta) |
+|---|---|
+| 1. `conditionalDisplay` (campo o grupo), `blockingRules[].conditions[]` (campo `showWhen`) y `when` de una cascada | `equals · not-equals · contains · not-contains · not-empty · is-empty · greater-than · less-than · all-selected · not-all-selected` |
+| 2. `conditional.branches[].condition.operator` | `equals · not-equals · contains · not-empty · greater-than · less-than · gte · lte · in` |
+| 3. Task template `filters[].operator` y condiciones de notificación custom (esta última solo UI) — **guion bajo** | `equals · not_equals · contains · not_contains · greater_than · less_than · greater_than_or_equal · less_than_or_equal · is_empty · is_not_empty` |
+| 4. `dataSource.filters[]` y `dynamicContent.dataSources[].filters[]` (§4.1) | `eq · neq · array_contains · is_empty · is_not_empty` |
+| 5. `forms_create_shared_resource.conditional_filter.operator` (§4.1) | `equals · not-equals · contains · not-contains` (`contains` = ILIKE) |
+
+Las reglas programadas (`source_filter`) y el `target_filter` de las cascadas usan el
+vocabulario con guiones de la fila 1 (más `related`: `lt`/`gte`/`not_exists`; ver la
+descripción de la tool, §4.12-§4.13).
+
+Qué pasa con un operador del juego equivocado depende de dónde: los zod de las tools de
+task template rechazan uno con guion en vez de guion bajo; `conditional_filter` de un
+shared_resource, en cambio, **cae a `equals` en silencio**; en `conditional` o
+`conditionalDisplay` falla en silencio en runtime.
 
 `gte`/`lte`/`in` existen SOLO en `conditional`; `not-contains`, `is-empty`,
-`all-selected` y `not-all-selected` existen SOLO en `conditionalDisplay`/
-`blockingRules`. Un operador del juego equivocado no valida en ningún lado: falla
-en silencio en runtime. Los cuatro sin `value` (`is-empty`, `not-empty`,
-`all-selected`, `not-all-selected`) se resuelven solos — `all-selected` lee las
-`options` vivas del controlador. Para bloquear "salvo que estén TODAS marcadas" el
-operador correcto es `not-all-selected`, no la negación manual de `all-selected`.
+`all-selected` y `not-all-selected` existen SOLO en `conditionalDisplay`/`blockingRules`.
+Los cuatro sin `value` (`is-empty`, `not-empty`, `all-selected`, `not-all-selected`) se
+resuelven solos — `all-selected` lee las `options` vivas del controlador. Para bloquear
+"salvo que estén TODAS marcadas" el operador correcto es `not-all-selected`, no la
+negación manual de `all-selected`.
+
+**Semántica fina (casos borde que cambian resultados):**
+- `equals` distingue mayúsculas; `contains` (subcadena) e `in` no.
+- Sobre un array (checkbox/multi-select), en `conditionalDisplay`: `equals` = "la
+  selección incluye exactamente ese value" y `not-equals` = "no lo incluye";
+  `contains` = "algún value contiene ese texto" (subcadena, da falsos positivos). Para el
+  `selected(${x},'v')` de ODK usá `equals`, no `contains`.
+- Con un controlador vacío, en `conditionalDisplay`: `equals`, `contains`, `greater-than`
+  y `less-than` dan `false`; `not-equals` y `not-contains` dan `true`.
+- En `conditional`, `not-equals` sobre un array vacío da `false` (en `conditionalDisplay`
+  da `true`); `not-empty` sobre un array exige algún elemento no vacío.
+- "Vacío" (`is-empty`/`not-empty` y el vacío de los derivados) recorta todo el whitespace
+  de JS (tab, salto de línea), no solo espacios: un valor `"\n"` cuenta como vacío.
 
 **Qué tipos pueden ser CONTROLADOR** — y ojo, **son DOS whitelists distintas, no
 una**, y el código dice explícitamente que difieren a propósito:
@@ -1129,11 +1310,67 @@ aplica `isEligibleController`. **Excluidos a propósito de las dos**: `signature
 ni `auto_id`. Son presence-only o generados, y no sirven como disparadores de lógica
 cross-field.
 
-**Comparaciones de orden:** `greater-than`/`less-than` detectan fecha ISO
-(`YYYY-MM-DD`) y hora 24h (`HH:MM[:SS]`) y las comparan como string (orden
-lexicográfico = orden cronológico); cualquier otra cosa va por `parseFloat`. Por eso
-comparar una fecha con formato `DD/MM/YYYY` en un `conditionalDisplay` no ordena:
-el `dateFormat` es presentación, la comparación quiere el canónico.
+**Comparaciones de orden — NO son iguales en los dos motores:**
+- En `conditionalDisplay` y `blockingRules`, `greater-than`/`less-than` detectan fecha ISO
+  (`YYYY-MM-DD`) y hora 24h (`HH:MM[:SS]`) y las comparan como string (orden
+  lexicográfico = orden cronológico); cualquier otra cosa va por `parseFloat`. Por eso
+  comparar una fecha con formato `DD/MM/YYYY` no ordena: el `dateFormat` es
+  presentación, la comparación quiere el canónico.
+- En `conditional.branches`, `greater-than`/`less-than`/`gte`/`lte` comparan **SOLO
+  números** (`Number()`): una fecha u hora nunca matchea (`Number("2026-01-01")` es
+  `NaN`), la rama se saltea y se cae al `defaultValue`. Para ramificar por fecha,
+  calculá antes un `calculation` `datediff` y comparás su resultado numérico.
+
+**Motor de `conditional`: reglas que no se deducen del shape.** Es autoritativo en el
+servidor (como `calculation`: recalcula y pisa en todo envío; el SQL tiene paridad con el
+evaluador del cliente).
+- (a) Si el controlador de una rama está oculto por `conditionalDisplay` (propio o de su
+  grupo), esa rama se SALTEA y se evalúa la siguiente (no se evalúa como vacío).
+  `hidden:true` NO cuenta como oculto ahí. Excepción: un controlador `info_text`.
+- (b) Un `value`/`defaultValue` `type:"field"` que apunta a un campo oculto por
+  `conditionalDisplay` resuelve `""`. En un repetidor, un `type:"field"` que apunta
+  fuera del mismo repetidor toma el índice 0.
+- (c) Si el PROPIO `conditional` tiene un `conditionalDisplay` que no se cumple, no se
+  calcula ni se guarda (la clave desaparece de `response_data`). **No le pongas
+  `conditionalDisplay` a un flag interno.**
+
+#### 3.9.1 `clearWhenHidden` — que un valor viejo no sobreviva a un cambio de rama
+
+`clearWhenHidden: true` (por componente). Si al GUARDAR el campo queda oculto por su
+`conditionalDisplay` (o la de su grupo), el **servidor** quita su clave de `response_data`,
+en todo camino (UI, MCP, API, carga masiva). Nunca escribe 0 ni null. Se aplica en cadena
+hasta un punto fijo. Caso típico: "motivo de retiro" cuando el estado vuelve a "activo".
+UI: checkbox "Borrar el valor cuando el campo queda oculto".
+
+Reglas validadas al guardar el schema (`CLEAR_WHEN_HIDDEN_INVALID` / `22023`):
+- El componente tiene que tener `conditionalDisplay` **propio** (el del grupo no alcanza).
+- No puede ser `info_text` ni un derivado (`calculation`/`conditional`/`age`).
+- No puede ser el `pk_field_id` (`forms_set_form_pk` lo rechaza).
+- No puede estar dentro de un repetidor.
+
+Sin el flag, el cliente igual omite los campos ocultos al enviar desde la UI, pero un
+envío por MCP o API conserva lo que mandes.
+
+#### 3.9.2 `systemManaged` — un campo que el usuario no puede cambiar
+
+`systemManaged: { default?: "<texto>" }`. El servidor copia el valor vivo si el envío lo
+omite, **rechaza (`22023`) un envío que lo modifique** y pone `default` en un alta. El
+renderer precarga el `default`; el builder no lo edita (solo muestra una insignia). Lo
+escriben las **cascadas** (§4.12) y las **reglas programadas** `create`/`reversion`
+(§4.13), que son las únicas que se saltan el trigger.
+
+Reglas (validadas, `schemaValidation`):
+- Solo en un campo de captura (no `info_text` ni derivado).
+- No en la PK ni dentro de un repetidor.
+- **No `required`.**
+- El form tiene que tener PK. Si el campo tiene `options`, `default` debe ser una de ellas.
+
+Por eso no se puede declarar en `forms_create_form`: crear → `forms_set_form_pk` →
+`forms_update_form` con `systemManaged`. Efectos a conocer: con un campo `systemManaged`
+en el form, **todo envío sin valor de PK se rechaza**; y los mensajes de rechazo tienen
+**redacción fija** heredada del primer caso de uso ("…formularios de Retiro y
+Reingreso…") aunque tu caso sea otro: avisale al usuario que es el texto genérico del
+motor.
 
 ### 3.10 Fecha y hora
 
@@ -1149,14 +1386,19 @@ el `dateFormat` es presentación, la comparación quiere el canónico.
 
 Los dos aceptan **`defaultToNow: true`**: precargan fecha/hora actual al abrir el
 form. Es la forma correcta de "fecha de registro" — no la pidas como campo
-obligatorio que el usuario tipea.
+obligatorio que el usuario tipea. Se calcula con la hora local del navegador al abrir el
+form y solo si el campo está vacío. **No existe un default estático** para un campo de
+captura (no hay `defaultValue` fuera de `conditional`); `systemManaged.default` no sirve
+como sustituto: exige PK y bloquea la edición humana del campo (§3.9.2).
 
 Si lo que se necesita es la edad a partir de una fecha de nacimiento, el tipo es
 `age` (§3.7.1), no un `calculation` sobre dos `date`.
 
 ### 3.11 Contacto
 
-**`email`**, **`phone`** — sin config especial más allá de `required`/`maxLength`.
+**`email`**, **`phone`** — sin config especial más allá de `required` (el builder no les
+da `maxLength`; en `phone` solo trunca en el navegador si el schema lo trae, y en `email`
+no aplica — §3.1).
 ```json
 { "id": "comp-correo", "type": "email", "label": "Correo electrónico", "required": true }
 { "id": "comp-telefono", "type": "phone", "label": "Teléfono de contacto", "required": false }
@@ -1252,20 +1494,27 @@ No es un `type` de componente — es el contenedor. Todo componente puede tener
 
 ```typescript
 interface FormGroup {
-  id: string; title: string; description?: string; expanded?: boolean;
+  id: string; title: string; description?: string;
+  // Estado inicial del grupo en el FORMULARIO. Ausente = COLAPSADO. Mandá `true` en los
+  // grupos que el usuario debe ver abiertos (casi siempre el primero, o todos en forms
+  // cortos). `expanded` (sin `start`) es solo el estado de la tarjeta en el builder y no
+  // afecta al formulario: no lo uses para esto. (Verificado en código: el renderer hace
+  // `group.startExpanded ?? false`, FormRenderer.tsx:5128, con test propio.)
+  startExpanded?: boolean;
+  expanded?: boolean;
   hidden?: boolean; hiddenOnMobile?: boolean;
   // MISMO shape que el de un componente: forma legacy de 1 condición
   // { controlledBy, showWhen, value } o forma multi { conditions[], conditionsLogic }.
   // conditionsLogic acepta "AND" | "OR" (OR verificado en PROD: "visible si estado
   // = A o estado = B" con dos conditions sobre el mismo controlador).
-  // `showWhen` acepta los 10 operadores de la tabla de §3.9, no solo equals/not-equals.
+  // `showWhen` acepta los 10 operadores del vocabulario 1 de §3.9, no solo equals/not-equals.
   conditionalDisplay?: ConditionalDisplayConfig;
   isRepeater?: boolean;
   repeaterMode?: 'static' | 'dynamic' | 'manual';
   repeaterCount?: number;             // si mode === 'static'
   repeaterCountFieldId?: string;      // si mode === 'dynamic'
   repeaterListCountMode?: 'selected' | 'unselected' | 'all';
-  repeaterMin?: number; repeaterMax?: number;   // tope de sistema: 20 instancias
+  repeaterMin?: number; repeaterMax?: number;   // tope de sistema: 100 instancias
 }
 ```
 
@@ -1283,8 +1532,11 @@ el count sigue `repeaterListCountMode`; si es escalar numérico, `parseInt`.
 }
 ```
 
-El tope de sistema (`REPEATER_SYSTEM_MAX = 20`) manda sobre `repeaterMax`: no lo
-superes en el schema, no se respeta.
+El tope de sistema es `REPEATER_SYSTEM_MAX = 100` instancias (`src/config/environment.ts`)
+y manda sobre `repeaterMax`: no lo superes en el schema, no se respeta. También lo usa la
+expansión de columnas `__i` de la carga masiva. `[no verificado en vivo]`: el tope sale
+del código; rendimiento y PDF con un repetidor de más de 20 instancias no se midieron.
+Los campos `image_*`/`file_*`/`signature` dentro de un repetidor no se pueden diligenciar por MCP (§4.6).
 
 ### 3.15 `schema.layout` — el orden visual, que NO sale de `components[]`
 
@@ -1295,14 +1547,23 @@ layout?: Array<{ kind: 'group' | 'component'; id: string }>;
 ```
 
 `layout` es la **mezcla ordenada** de grupos y componentes sueltos en la raíz — es lo
-que decide el orden con que el usuario ve el formulario. Si lo omitís, el builder lo
-reconstruye poniendo **todos los grupos primero** y después los componentes sin grupo,
-que casi nunca es el orden que el negocio pidió.
+que decide el orden con que el usuario ve el formulario. Si lo omitís, el renderer lo
+deriva del orden de `components[]` (cada grupo aparece donde está su primer componente;
+`FormRenderer.tsx:5371-5391`), pero **el builder**, al abrir el form, lo reconstruye con
+**todos los grupos primero** y después los componentes sin grupo
+(`FormBuilder.tsx:422-428`) y eso es lo que queda guardado en la próxima edición desde la
+UI — casi nunca el orden que el negocio pidió.
 
 **Regla al construir un schema por MCP:** si el form mezcla grupos con campos sueltos,
 mandá `layout` explícito. Si es todo plano (sin grupos), podés omitirlo. Los
 componentes DENTRO de un grupo se ordenan por su orden en `components[]`, no por
 `layout` (`layout` solo lista el grupo como una unidad).
+
+Si mandás un `layout` **incompleto** (no vacío), el renderer pinta **solo** lo listado:
+un grupo o componente suelto de la raíz que no esté en `layout` **no se muestra**
+(`FormRenderer.tsx:5393-5430`). Lo de "agregar al final lo que falta"
+(`formLayoutUtils.ts:43-53`) solo reordena `components[]` al guardar desde el builder; no
+lo hace visible. Listá todo.
 
 ---
 
@@ -1340,21 +1601,52 @@ recurso) tiene este shape, no un objeto libre:
 ```json
 { "field_id": "comp-estado", "field_label": "Estado", "operator": "equals", "value": "activo" }
 ```
-`operator` acepta `equals | not-equals | contains | not-contains`. Excluí de
-`field_id` los tipos no relacionales (firma, ubicación, imágenes) — no tienen
-sentido como filtro.
+`operator` acepta `equals | not-equals | contains | not-contains` (vocabulario 5 de §3.9;
+un operador desconocido **cae a `equals` en silencio**). `contains` es ILIKE (sin
+distinguir mayúsculas). `not-equals` usa `response_data->>field != valor`, así que deja
+AFUERA las respuestas donde el campo no existe (NULL). Excluí de `field_id` los tipos no
+relacionales (firma, ubicación, imágenes) — no tienen sentido como filtro.
 
 **Consumir el recurso** en otro form, dentro de `dataSource`:
 ```json
 "dataSource": {
   "type": "shared_resource", "resourceId": "<uuid-del-recurso>",
-  "valueField": "id", "labelField": "nombre",
+  "valueField": "codigo", "labelField": "nombre",
   "staticFilter": { "field": "activo", "value": "true" },
   "dynamicFilter": { "dependsOn": "comp-otro-campo", "field": "columna_del_recurso", "filterMode": "exact" }
 }
 ```
+`valueField`, `labelField`, `staticFilter.field`, `dynamicFilter.field` y los `field` de
+`filters` son **values de `column_mapping`** (R12). No existe una columna `id` utilizable
+(el servicio lo rechaza y quedan cero opciones): para el value usá la columna de negocio
+estable, normalmente la del `pk_field_id` del maestro.
+
 `dynamicFilter.filterMode`: `'exact'` (default) o `'array-contains'` (columna
 del recurso es un array jsonb — ver R16).
+
+Por MCP podés mandar `staticFilter` y `dynamicFilter` juntos (se aplican con AND). El
+builder de la UI solo permite uno de los dos: si el form se vuelve a editar en la UI, al
+tocar el filtro se pierde el otro (`[no verificado en vivo]`: qué hace el builder al abrir
+ese componente y guardar, ¿descarta uno?). Para N condiciones usá `filters`.
+
+**Filtros compuestos.** `dataSource.filters` (y `dynamicContent.dataSources[].filters`)
+acepta N condiciones:
+```json
+"filters": [
+  { "field": "<columna>", "operator": "eq", "source": "static", "value": "x" },
+  { "field": "<columna>", "operator": "eq", "source": "dynamic", "dependsOn": "comp-otro",
+    "logic": "AND", "matchMode": "nit" }
+]
+```
+- `operator`: `eq | neq | array_contains | is_empty | is_not_empty` (vocabulario 4 de §3.9;
+  distinto de los demás).
+- `source`: `static` (con `value`) o `dynamic` (con `dependsOn`). Si una condición `dynamic`
+  todavía no tiene valor, no se consulta (las opciones quedan pendientes).
+- `matchMode: "nit"` solo con `eq`. `logic: "AND" | "OR"` combina CADA condición con el
+  acumulado anterior (fold secuencial, no un árbol; se ignora en la primera).
+- Si `filters` está presente y no vacío, `staticFilter`/`dynamicFilter` **se ignoran**. En el
+  builder los tres modos son mutuamente excluyentes.
+- Un `field` fuera de `column_mapping` lanza "Campo de filtro … no disponible".
 
 **Validar valores antes de una carga masiva/migración:**
 ```
@@ -1421,6 +1713,13 @@ evalúan la respuesta origen). También valida que en `assignment.type: "dynamic
 FK en la DB: sin este pre-vuelo, un mapeo roto solo se descubre en producción con
 datos de cliente.
 
+**`filters[]`** (evalúan la respuesta ORIGEN): `{ field_id, operator, value?, logical_operator? }`.
+`operator` es el vocabulario 3 de §3.9, con **guion bajo**: `equals | not_equals |
+contains | not_contains | greater_than | less_than | greater_than_or_equal |
+less_than_or_equal | is_empty | is_not_empty` (el zod rechaza uno con guion).
+`value` admite string, number, boolean o null; `logical_operator` es `AND | OR`;
+`array_scope: "any" | "all"` decide cómo se evalúa un campo multi-valor del origen.
+
 Parámetros que faltan en el ejemplo y conviene conocer: `is_active` (default `true`),
 `folder_id`, y **`centralized_notification_id`** — tiene que apuntar a una
 `custom_form_notifications` **del mismo `source_form_id`**; eso lo valida un trigger
@@ -1439,11 +1738,17 @@ envío de prueba que quiera verificar la cadena: para eso, envío sin el flag.
 #### Cuándo se crea (y cuándo NO) una tarea — `one_task_per_response`
 
 [verificado en PROD 2026-09-17/18, forms-dynamo #924]
-- **Por defecto (`one_task_per_response: false`):** si ya existe una tarea
-  **Pendiente de ESA plantilla para el mismo remitente** (quien envía el form
-  origen), una respuesta nueva **no crea otra**, sin error visible. No bloquea a
-  otras plantillas del mismo form origen. Síntoma típico: todas las pruebas las
-  envía el mismo usuario y "de repente" dejan de salir tareas.
+- **Por defecto (`one_task_per_response: false`):** una respuesta nueva **no crea
+  tarea** si el mismo remitente (quien envía el form origen) ya tiene una tarea **abierta**
+  (Pendiente o En Progreso, activa) de ESA plantilla nacida de ese mismo form origen, sin
+  error visible. Una tarea **Completado no bloquea**: al completarse, `tasks.form_response_id`
+  se pisa con la respuesta del form DESTINO (`20261017000000_task_templates_auto_complete.sql:1212-1214`)
+  y el dedup busca por respuestas del form ORIGEN
+  (`20260919150100_tasks_allow_submit_after_due_behavior.sql:245-255`) — salvo el caso
+  raro origen = destino. En la práctica: UNA tarea abierta por usuario y plantilla a la
+  vez. Los envíos anónimos (form público, `user_id` NULL) no deduplican. No bloquea a otras
+  plantillas del mismo form origen. Síntoma típico: todas las pruebas las envía el mismo
+  usuario sin cerrar la tarea anterior y "de repente" dejan de salir tareas.
 - **Activado (`true`):** cada respuesta que cumple los filtros crea su propia
   tarea, aunque el remitente ya tenga otra Pendiente; reprocesar la MISMA respuesta
   sigue dando una sola tarea. Es lo que necesita cualquier flujo donde un mismo
@@ -1464,9 +1769,27 @@ envío de prueba que quiera verificar la cadena: para eso, envío sin el flag.
   `{ mode: "dynamic", source_field_id, offset_days }` — la fecha sale de un campo del
   form ORIGEN más un desplazamiento (−3650..3650 días), en vez de contarse desde la
   creación.
+- **Plazo (`due_days`):** por MCP toda plantilla tiene plazo (`due_days` entero, default
+  7; el zod no acepta `null`). Una tarea "sin plazo" (`due_date` NULL, nunca vence) solo
+  se puede configurar desde la UI. `min_days <= due_days` se exige siempre.
+- **Reglas de fechas** (`start_date`/`due_date`):
+  - En `static`, `start_date` queda siempre NULL y `min_days` ya no retrasa el inicio:
+    solo es el piso del vencimiento de respaldo (`GREATEST(due_days, min_days)`).
+  - En `dynamic`, el campo origen tiene que ser `type:"date"` y estar **fuera de
+    repetidores**. Si viene vacío o no es ISO, el vencimiento cae al cálculo estático y el
+    inicio queda NULL.
+  - Si el inicio resuelve después del vencimiento, se anula el inicio.
+  - Horas fijas: inicio 00:00 y vencimiento 23:59:59, en UTC-5 fijo.
+  - Una fecha dinámica ya pasada hace que la tarea nazca vencida.
 - `auto_complete`: cierre automático de la tarea contra pagos/registros de otro form
   (caso cobros). Contrato largo y específico: leé la descripción de la tool antes de
-  usarlo; no lo armes de memoria.
+  usarlo; no lo armes de memoria. Lo que sí hay que saber: claves obligatorias
+  `on_form_id`, `link_field_id`, `source_key_field_id`, `value_field_id`,
+  `paid_value_field_id`, `match`, `write_back` (`advance` es opcional y exige
+  `period_pattern`); el form origen (cobros) tiene que tener PK y `source_key_field_id`
+  tiene que SER esa PK. **Efecto colateral:** al activarlo, el form de pagos
+  (`on_form_id`) queda con un validador y un pago de tipo "adelanto" mal formado se
+  RECHAZA al enviarse: avisalo antes de activarlo sobre un form de pagos que ya está en uso.
 
 #### Tipos compatibles en `inheritance_mapping` (origen → destino)
 
@@ -1516,10 +1839,30 @@ frontera de tenant, se rechaza). El pre-vuelo se repite solo si el patch toca
 **Tools:** `forms_set_form_pk`, `forms_set_form_mode`.
 
 ```
-forms_set_form_pk({ form_id, pk_field_id: "comp-cedula", pk_prefill_enabled: true })
+forms_set_form_pk({ form_id, pk_field_id: "comp-cedula", pk_prefill_enabled: true,
+  pk_conflict_mode: "reject_unless_edit", pk_edit_field_id: "comp-registro-a-modificar",
+  pk_conflict_message: "Esa cédula ya existe; para corregirla usá 'Registro a modificar'." })
 forms_set_form_mode({ form_id: baja_form_id, form_mode: "deactivation",
   form_mode_config: { targetFormId: principal_form_id, pkFieldId: "comp-cedula-baja" } })
 ```
+
+**Política de conflicto de PK** (`forms_set_form_pk`; ninguno de estos parámetros entra en el
+patch de `forms_update_form`). `forms_get_form` los devuelve.
+- `pk_conflict_mode: "version"` (default): un envío con una PK que ya existe activa
+  reemplaza la fila vieja (la da de baja e inserta la nueva), sin preguntar (R10).
+- `"reject_unless_edit"`: ese envío se rechaza con **`P0007`**, salvo que sea una edición
+  legítima. Es lo que querés en un maestro donde dar de alta dos veces la misma clave es un
+  error del usuario y no una corrección.
+- `pk_edit_field_id` (solo con `reject_unless_edit`; tiene que ser un componente del
+  schema): si su valor es igual a la PK que se escribe, el envío cuenta como modificación.
+  Típicamente es el selector "registro a modificar". Sin él, todo choque se rechaza.
+- `pk_conflict_message` (≤300 caracteres o `null`): el texto que ve el usuario (viaja en el
+  error `P0007`, como MESSAGE `PK_CONFLICT: <texto>` y como HINT;
+  `20261014000000_forms_schedule_rules.sql:2759-2775`). Sin mensaje propio usa uno genérico
+  ("Ya existe un registro activo con esta clave…").
+
+`forms_set_form_pk` rechaza como PK un campo con `clearWhenHidden` o `systemManaged`
+(§3.9.1, §3.9.2).
 
 Estos NO van en el `patch` de `forms_update_form` — tienen tool propia porque no
 están en su whitelist (mandarlos en el patch es un ERROR, no un no-op). Ver R10/R11
@@ -1535,7 +1878,7 @@ es un componente del schema. Para limpiar: `pk_field_id: null` quita la PK,
 
 #### 4.3.1 El form `activation` NO usa su schema: muestra una lista nativa — [verificado en PROD, 2026-09-16]
 
-Observado en UI y verificado por MCP (proyecto ACCIONE; revisión de solo lectura en ESM):
+Observado en UI y verificado por MCP:
 
 - **El schema del form de reactivación no se renderiza para elegir el registro.** La UI
   muestra una lista propia ("Selecciona los registros dados de baja que quieres
@@ -1556,27 +1899,17 @@ Observado en UI y verificado por MCP (proyecto ACCIONE; revisión de solo lectur
   todos" o una casilla de más reactiva registros que no se querían (pasó en PROD con un
   registro de prueba). Verificá por MCP después de cada reactivación masiva.
 
-**Patrón — subtítulo legible (`comp-a` / `comp-b`).** En el form principal del maestro
-agregá dos componentes ocultos con ids cortos (6 caracteres, quedan primeros en JSONB):
-
-```json
-{ "id": "comp-a", "type": "conditional", "label": "Interno — nombre (resumen para reactivación)",
-  "hidden": true, "required": false,
-  "conditional": {
-    "branches": [{ "id": "branch-a", "condition": { "fieldId": "comp-nombre", "operator": "not-empty", "compareValue": "" },
-                   "value": { "type": "field", "fieldId": "comp-nombre" } }],
-    "defaultValue": { "type": "static", "staticValue": "" }, "outputType": "string" } }
-```
-
-`comp-b` igual, copiando el segundo dato útil (razón social, cargo, contacto). Si el dato
-viene de un lookup y no de un campo del form, `comp-b` tiene que ser un `info_text`
-**visible** (un `info_text` oculto no persiste — R14). Solo aplica a respuestas nuevas o
-reenviadas: las existentes se reenvían con la misma PK (prefill = baja de la vieja +
-inserción nueva) para que tomen los campos.
+**Subtítulo legible: `form_mode_config.displayFields`.** En el form `activation`,
+`form_mode_config: { targetFormId, pkFieldId, displayFields: ["comp-nombre", "comp-cargo"] }`
+(ids de componentes del form **destino**, en el orden a mostrar) define el resumen de cada
+registro en la lista "Dar de Alta". Se valida contra el schema del destino: un id inválido
+da `updated:false`. Sin `displayFields` rige el algoritmo genérico de arriba (2 primeros
+valores no-PK en orden JSONB). No son elegibles `calculation`, `image_*`, `file_*`,
+`signature`, `location` ni un `info_text` que no persista (R5).
 
 **Patrón — marcar registros que nunca deben reactivarse** (p.ej. IDs reemplazados en una
 migración; no hay borrado físico por MCP): por cada PK vieja enviá una respuesta con esa
-misma PK y `comp-a` = "⚠ ID ANTIGUO - NO REACTIVAR", `comp-b` = "Usar ID <nuevo>", sin los
+misma PK y los dos campos de `displayFields` = "⚠ ID ANTIGUO - NO REACTIVAR" y "Usar ID <nuevo>", sin los
 campos que la harían aparecer en filtros de consumidores (p.ej. el id del padre vacío), y
 dala de baja enseguida (`forms_deactivate_responses`). Como la lista muestra la más
 reciente por PK, queda solo el aviso.
@@ -1592,7 +1925,8 @@ qué no llegó?"), `forms_retry_notification`.
 ```
 forms_list_custom_notifications({ form_id })
 → [{ id, name, is_active, channel_type: "email"|"webhook", targets: [...],
-     conditions: [...], conditions_logic, include_pdf, pdf_template_id, target_url? }]
+     conditions: [...], conditions_logic, include_pdf, pdf_template_id, subject, body_content,
+     pdf_filename_template, target_url? }]
 ```
 
 ```
@@ -1615,9 +1949,11 @@ Los tres `target_type` válidos, exhaustivo:
 
 `targets` es **reemplazo completo**, nunca merge — lo que no mandás se pierde.
 Tope 20 destinatarios (rechazado en validación antes de tocar la red). Un canal
-`webhook` rechaza `targets` (solo `is_active` es editable ahí) — no tiene
-destinatario-email, tiene una URL fija. Sin `targets` NI `is_active` la tool no toca
-la fila (`updated:false`). La respuesta trae `previous` (targets/is_active ANTES) y
+`webhook` rechaza `targets` y los otros cuatro campos: solo `is_active` es editable ahí —
+no tiene destinatario-email, tiene una URL fija. Sin ninguno de los seis campos editables
+(`targets`, `is_active`, `subject`, `body_content`, `pdf_template_id`,
+`pdf_filename_template`) la tool no toca la fila (`updated:false`). La respuesta trae
+`previous` (los seis campos ANTES) y
 `actor` (tu identidad): **no hay tabla de auditoría de escrituras en este dominio**,
 así que ese es el único rastro que queda — guardalo si el cambio importa.
 
@@ -1635,6 +1971,16 @@ Más campos editables de una notificación email (verificados en el schema, 2026
   `include_pdf`, que esta tool no toca.
 - `pdf_filename_template` (≤500): nombre de descarga del PDF; `""` se guarda como NULL
   (vuelve a `<response_id>.pdf`).
+
+**Webhook, adjuntos y condiciones:**
+- **Webhook:** solo a `https://*.dynamotech.co` (CHECK en DB); `secret_ref` es el nombre del
+  secreto. Recibe `event:"response_submitted"` y, por cada adjunto que se registre DESPUÉS
+  del envío (p. ej. por `forms_finish_attachment_upload`), un `event:"attachment_added"`
+  (uno por adjunto, con las mismas condiciones). No se manda email por adjunto.
+- **Variables de adjunto en el cuerpo de un email:** `{{<label_normalizado_del_campo>_link}}`
+  inserta el link de los adjuntos de un campo `image_*`/`file_*` ("Sin archivo adjunto" si no
+  hay).
+- **Condiciones** (solo UI): vocabulario con guion bajo (vocabulario 3 de §3.9).
 
 **Gap vigente:** no hay tool para CREAR una notificación nueva, ni para editar sus
 `conditions` o su `include_pdf`. Si el pedido requiere una notificación que no
@@ -1678,9 +2024,13 @@ El PDF se genera bajo demanda al enviar una notificación con `include_pdf: true
 
 **Tools:** `forms_begin_attachment_upload` + `forms_finish_attachment_upload`
 (recomendada por defecto para cualquier archivo que no sea trivialmente chico),
-`forms_submit_attachment` (solo archivos triviales — el transporte de
-`content_base64` en una sola tool-call es documentadamente no-determinístico:
-puede truncar o alterar bytes sin avisar, sin importar el tamaño).
+`forms_submit_attachment` (solo archivos triviales). **`forms_submit_attachment` no corrompe
+bytes**: su límite es que el agente tiene que **emitir** el archivo entero como base64 dentro
+de la tool-call, lo cual es lento y frágil fuera de archivos triviales. Exige `content_sha256`
+si el base64 supera 512 caracteres (`INTEGRITY_REQUIRED`); errores `BASE64_INVALID` y
+`SHA256_MISMATCH`; límite 50 MB. `.html`/`.htm`/`.md` se normalizan a `text/plain`
+(`mime_type_normalized:true`) y un `text/html` explícito se rechaza. Con salida a
+`*.blob.core.windows.net` usá begin/finish; sin ella, `forms_request_attachment_upload`.
 
 **Si tu cliente no tiene salida a `*.blob.core.windows.net`** (p.ej. claude.ai):
 `forms_request_attachment_upload({ form_id, original_field_id, form_response_id? })`
@@ -1728,8 +2078,19 @@ por API" ya costó una sesión entera de diagnóstico.
 privado: `public_url` es solo el identificador estable que se persiste en
 `form_attachments` y da 404 para cualquiera. `signed_url` es una URL firmada de
 lectura con TTL de 15 min. Si viene `null`, mirá `signed_url_error`: el archivo y la
-fila YA existen — **no reintentes, duplicarías el adjunto**; lo único que falló fue
-emitir la URL de verificación.
+fila YA existen; lo único que falló fue emitir la URL de verificación. Reintentar con el
+MISMO `storage_path` es idempotente (no duplica); un `storage_path` que ya pertenece a OTRA
+respuesta da `ATTACHMENT_PATH_CONFLICT`.
+
+**`purpose: "attachment"` también escribe `response_data`.** El finish deja en
+`response_data[original_field_id]` el objeto `{"files":["<public_url>"]}` (reemplaza en
+`*_single`, acumula con deduplicación en `*_multiple`). Es un no-op silencioso — pero la
+fila de adjunto SÍ se crea — si el campo es `signature`/`biometric`, no está en el schema
+vigente o ya es un array de repetidor.
+
+**Editar por PK:** al reenviar una respuesta por PK sin re-subir, los adjuntos existentes
+pasan solos a la versión nueva (las filas de `form_attachments` se re-apuntan): no hay que
+re-subirlos.
 
 **Limitación conocida v1 de las tres tools de adjunto:** no soportan un campo dentro
 de un **grupo repetidor** (`form_attachments` no tiene `instance_index`). No está
@@ -1746,7 +2107,7 @@ o admin del proyecto.
 **Límites reales por bucket** (fuente de verdad: `functions/src/lib/uploadValidation.ts`,
 `UPLOAD_POLICY` — storage está en Azure Blob, no en `storage.buckets` de
 Supabase; no ajustables desde el MCP) — útiles para configurar `acceptedFileTypes`/`maxFiles` con
-expectativas realistas o para diagnosticar un 413/415 del flujo de arriba:
+expectativas realistas o para diagnosticar un rechazo de upload del flujo de arriba:
 
 | Container | Tamaño máx. | Mime types | Usado por |
 |---|---|---|---|
@@ -1758,10 +2119,11 @@ expectativas realistas o para diagnosticar un 413/415 del flujo de arriba:
 solo para clientes no-browser (el MCP): el frontend normaliza sus `.md` a
 `text/plain` antes de subir.
 
-Un `file_multiple`/`image_multiple` con `acceptedFileTypes` fuera de esta lista
-(o `maxFiles`/tamaño que la excede) no falla al diseñar el schema — falla recién
-al subir, con un 413 (tamaño) o 415 (mime type) que el flujo de arriba no
-traduce por vos.
+Un `file_multiple`/`image_multiple` con extensiones en `acceptedFileTypes` cuyo MIME está
+fuera de esta lista (o `maxFiles`/tamaño que la excede) no falla al diseñar el schema —
+falla recién al subir, con **HTTP 400** y el motivo en el cuerpo (no 413/415), que el
+flujo de arriba no traduce por vos. Recordá que `acceptedFileTypes` lleva extensiones con
+punto, no MIME (§3.3).
 
 ### 4.7 Analytics
 
@@ -1859,30 +2221,19 @@ para diseñar bien el form:
 - El tipo de componente `role` (§3.6) es un campo de DATO en la respuesta — no
   tiene relación con este control de acceso.
 
-**⚠️ Inconsistencia real confirmada — "form sin roles" NO se comporta igual al
-VER que al ENVIAR.** Son dos mecanismos distintos, verificados ambos contra el
-código vivo del repo en 2026-09-15:
+**Un form privado sin `form_roles` solo es accesible para global-admin, project-admin y
+asignados de una tarea sobre ese form, tanto al VER como al ENVIAR** (UI,
+`forms_submit_private_response` y sync offline). Los tres caminos usan el mismo gate,
+`public.user_has_form_access` (migración `20260917120000_form_responses_object_gate.sql`,
+#3770): ya NO acepta a cualquier miembro del proyecto. Si no-admins deben diligenciarlo,
+asigná el rol con `forms_set_form_role` (rol exigido por el form) y `forms_set_user_role`
+(rol a cada usuario). Sin eso, solo lo ven y lo envían los admins y los asignados de tarea.
+Cuando termines de construir un form privado, avisá qué roles dejaste asignados (o que no
+asignaste ninguno).
 
-| Acción | Mecanismo | Form privado SIN `form_roles` → ¿accede un no-admin (sin tarea asignada)? |
-|---|---|---|
-| **Ver/listar** (RLS `SELECT` en `forms`, y `checkPrivateFormRoleAccess` del cliente) | Migración `20260530120000_forms_select_role_based.sql` (RLS + `user_has_task_for_form`) | **NO.** "Sin rol" = "nadie salvo admins (y asignados de tarea)". Es la regla de negocio implementada a propósito. |
-| **Enviar vía MCP** (`forms_submit_private_response` → RPC `submit_private_form_response`) | `db/migrations/20260912100600_consent_submit_rpcs.sql` (última redefinición vigente; heredada sin cambio desde `20260805120000`) | **SÍ.** La RPC arma `v_has_access` con `pu.is_admin = TRUE OR NOT EXISTS (SELECT 1 FROM form_roles fr WHERE fr.form_id = p_form_id) OR EXISTS (...)` — si el form no tiene NINGUNA fila en `form_roles`, esa segunda cláusula es `TRUE` y **cualquier miembro del proyecto pasa**, sin ser admin. |
-
-No resuelvas esto por vos mismo asumiendo que un lado está "más actualizado" —
-es una divergencia real y vigente entre la RLS de `forms` y la RPC de submit, no
-un error de documentación. Consecuencias prácticas:
-
-- Si te preguntan "¿puede el usuario X **ver/abrir** este form privado sin rol?"
-  → la respuesta es NO (salvo admin o tarea asignada).
-  Si preguntan "¿puede X **enviar una respuesta** a través de `forms_submit_private_response`
-  a ese mismo form?" → hoy, técnicamente SÍ, aunque X no vea el form en la UI ni
-  tenga rol — porque la RPC de submit no replica el mismo check que la RLS de
-  lectura.
-  Sí conviene avisarlo cuando construís algo sensible.
-
-Cuando termines de construir un form privado, si el pedido implica que ciertos
-usuarios deben poder verlo, avisá explícitamente que asignar roles es un paso
-manual (UI) — no lo des por hecho ni lo simules con otra tool.
+**Nivel de Respuestas y export.** `forms_set_responses_level` decide qué ve cada usuario en
+`forms_list_form_responses` (`none` = solo lo propio). El export CSV de respuestas es solo
+admin, sin delegación, con un máximo de 100 ids por llamada, y **no tiene tool MCP**.
 
 ### 4.10 Reglas de bloqueo (`schema.blockingRules`)
 
@@ -1913,14 +2264,19 @@ de `components`/`groups`/`layout`), no dentro de un componente. Notas:
 - **Un controlador que NO está visible ahora mismo nunca contribuye al bloqueo**
   (`isComponentDisplayed`): la condición se evalúa como no cumplida, con el criterio
   de "el usuario no puede actuar sobre un campo que no ve". **Excepción explícita:
-  `calculation` y `conditional`** son auto-calculados y su `hidden` se ignora. O
+  `calculation`, `conditional` y `age`** son auto-calculados y su `hidden` se ignora. O
   sea: un `conditional` oculto (R1) SÍ es un controlador válido de blocking rule;
   un `info_text` oculto NO lo es nunca. Es la diferencia práctica más importante
   entre las dos formas de armar un flag.
-- `showWhen` usa el juego de 10 operadores de `conditionalDisplay` (tabla de §3.9),
+- `showWhen` usa el vocabulario 1 de §3.9 (los 10 operadores de `conditionalDisplay`),
   no el de `conditional`.
+- Con un controlador DENTRO de un repetidor, el evaluador recibe un `instanceIndex`
+  opcional; sin índice, el array se evalúa como multi-select (`some`). `[no verificado en
+  vivo]`: el comportamiento real no se midió; evitá controladores dentro de repetidores en
+  una regla crítica.
 - Es validación **cliente-only**: se evalúa en el browser al renderizar, sin
-  contraparte server-side. Para una regla verdaderamente crítica (no solo UX),
+  contraparte server-side (cero referencias en las migraciones). Un envío por
+  `forms_submit_*` NO la aplica (§0). Para una regla verdaderamente crítica (no solo UX),
   avisá que hace falta replicarla en el backend — esta skill no cubre esa vía.
 - No confundir con `conditionalDisplay` (oculta/muestra UN campo o grupo) ni con
   `conditional` (§3.9, calcula un valor) — `blockingRules` es la única de las
@@ -1943,6 +2299,10 @@ te toca a vos:
   modo de llenado normal. Si el pedido arma un maestro con prefill (R10) Y pide que
   ese mismo form principal funcione offline, **avisá el conflicto** en vez de
   activar las dos cosas.
+- **Offline solo existe en forms PRIVADOS** (marcar un form público apaga `offline_enabled`
+  y el toggle queda bloqueado) y **no cubre el diligenciamiento de TAREAS**
+  (`TaskFormView`). Los borradores automáticos de respuesta tienen la misma restricción:
+  solo forms privados, sin tarea, sin preview.
 - Cambiar el schema de un form ya descargado no llega solo a los dispositivos: los
   componentes nuevos "no se renderizan" offline hasta que el cliente refresque el
   schema cacheado. Tenelo en cuenta antes de prometer un cambio urgente en campo.
@@ -1967,8 +2327,26 @@ de estado, alta/baja en cascada) — algo que una plantilla de tarea no hace.
 - Patrón seguro: crear con `enabled:false` → `forms_preview_cascade({ rule_id,
   source_response_id, include_diff:true })` sobre 2–3 casos reales → habilitar.
   `forms_list_cascade_log` muestra después qué filas versionó.
-- Un campo del destino marcado `systemManaged` (§0, `forms_update_form`) solo lo
-  escriben las cascadas: un envío humano que lo cambie se rechaza.
+- Un campo del destino marcado `systemManaged` (§3.9.2) solo lo escriben las cascadas y las
+  reglas programadas: un envío humano que lo cambie se rechaza.
+- **Forma real de los parámetros** (`forms_set_cascade_rule`):
+  - `when = { conditions: [{ controlledBy, showWhen, value }], conditionsLogic }` (vocabulario 1
+    de §3.9).
+  - `target_filter = { conditions: [{ field_id, op, value: { static } | { source_field, part? } }], logic } | null`.
+  - `target_label_field_id` es recomendado: es el texto del mensaje de rechazo.
+  - Con `id` (edición parcial), lo que no mandás se conserva y la regla **nunca** se
+    re-habilita sola. Para borrar el filtro hay que mandar `target_filter: {}` (omitirlo no lo
+    borra). Cambiar `project_id`/`source_form_id`/`target_form_id` con `id` da `42501`.
+  - `forms_preview_cascade` acepta reglas deshabilitadas (`rule_id`); con `include_diff:true`
+    exige admin o `forms-management`.
+- **Validaciones de la RPC** (`forms_admin_set_cascade_rule`, la misma por UI y por MCP): rechaza
+  llaves de tipos incompatibles, `source:"logical_pk"` en un origen sin PK, `part` desde un
+  campo que no es `date`, un valor fijo del `set` fuera de las `options` de un radio/select, y
+  **habilitar** con un destino sin PK.
+- **Efectos:** solo dispara en el INSERT de una respuesta viva. La versión que la cascada escribe
+  en el destino NO dispara notificaciones ni plantillas de tarea del destino (la del origen sí
+  sale), y una fila nacida de cascada no dispara otra.
+- Las cascadas también se configuran desde la UI (tab Cascadas).
 
 ### 4.13 Reglas programadas (`forms_set_schedule_rule`)
 
@@ -1986,7 +2364,23 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
   (ocurrencias, sin PII). `forms_void_schedule_occurrence` anula una para que la
   próxima corrida la regenere.
 - El contrato de `action`/`value_from`/`source_filter` es largo: leé la descripción de
-  la tool antes de armarlo; no lo inventes.
+  la tool antes de armarlo; no lo inventes. Lo mínimo a saber:
+  - `action.type` es `create` (respuesta nueva en otro form) o `reversion` (re-versiona el
+    candidato, en `mode:"reminder"` o `"reconcile"`). `reconcile_sweep` solo admite
+    `reversion` con `mode:"reconcile"`. `action.set` admite `{ concat: [...], separator? }`
+    (arma una PK compuesta en el form destino).
+  - `day` va de 1 a 28 y `every` > 0. `clear_source_filter`/`clear_period_filter`/
+    `clear_starts_on`/`clear_tasks_from` son la única forma de pasar esos campos a NULL.
+  - Corre diario con pg_cron a las 10:00 UTC (05:00 hora Colombia), con máximo 1000
+    ocurrencias por regla por corrida; el resto sale al día siguiente.
+  - Las filas que crea SÍ disparan las notificaciones y tareas del form destino (menos las
+    ocurrencias anteriores a `tasks_from`) y se escriben con `user_id` NULL.
+  - Valores de moneda tipo "COP 150.000" solo se leen con el formato es-CO exacto; si no, queda
+    vacío y la ocurrencia se salta.
+  - Un `create` no puede escribir en el form de pagos (`on_form_id`) de un `auto_complete`.
+  - Opciones de `rolling_*`: `anchor_fallback_field_id`, `until_field_id`, `until_inclusive`,
+    `until_required_filter`, `override_skip_open_cycle`; y `cadence.months`,
+    `allow_empty_value`, `{"occurrence":"index"}`.
 
 ---
 
@@ -2003,7 +2397,9 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
    componentes del catálogo (§3), decidir agrupamientos/repetidores, declarar
    `layout` si mezclás grupos con campos sueltos (§3.15), decidir si
    el form es un maestro (dispara el kit R10) y si compone una PK (dispara R11).
-   Aplicar el checklist de §2 mientras lo armás, no como revisión posterior.
+   Aplicar el checklist de §2 mientras lo armás, no como revisión posterior. Mandá
+   `startExpanded: true` en los grupos que deben verse abiertos (§3.14) y `valueField`/
+   `labelField` que sean values reales de `column_mapping` (R12).
 4. **Crear el form:**
    ```
    forms_create_form({ project_id, title, description?, schema, is_public: false, folder_id? })
@@ -2011,12 +2407,14 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
    Nace en `status: "draft"` — no es visible para usuarios operativos todavía. Un
    schema con `groups: []` **y** `components: []` a la vez se rechaza.
 5. **Si es un maestro** (alimenta un `shared_resource`): aplicá el kit completo
-   de R10 — `forms_set_form_pk` (después de tener el schema guardado: la tool valida
+   de R10 (y decidí `pk_conflict_mode`, §4.3) — `forms_set_form_pk` (después de tener el schema guardado: la tool valida
    el `pk_field_id` contra los componentes reales), y creá los dos forms de modo
    (`forms_set_form_mode`) apuntando al MISMO `pk_field_id`.
 6. **Crear el shared_resource** si corresponde
    (`forms_create_shared_resource`), confirmando `selected_columns` reales con
    `forms_get_form` sobre el form origen primero.
+6b. **Campos `systemManaged`** (si aplica): recién ahora, con la PK ya puesta,
+   `forms_update_form` con el schema que los incluye (§3.9.2).
 7. **Conectar `dataSource`** en los forms consumidores (`forms_update_form` con
    el `schema` completo actualizado — leé el schema actual con `forms_get_form`
    antes de reemplazarlo, porque `schema` es reemplazo total, no merge).
@@ -2039,7 +2437,9 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
     carga en loop, pasá `skip_notifications: true` (§0) para no disparar correos
     reales a los destinatarios configurados — pero **si lo que estás verificando es
     una cadena de task templates, ese envío va SIN el flag**: con él no se crea
-    ninguna tarea (§0, §4.2) y la cadena parece rota sin estarlo.
+    ninguna tarea (§0, §4.2) y la cadena parece rota sin estarlo. Si el form tiene
+    derivados sobre un `info_text` dinámico, el envío de prueba tiene que mandar ese
+    valor ya resuelto (§0, "Envío por MCP/API").
 14. **Cerrar avisando lo que falta manualmente** — notificaciones nuevas, ventana
     de disponibilidad, `offline_enabled`, modo prueba — todo lo listado en los gaps
     de §0. No lo des por hecho.
@@ -2053,18 +2453,32 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
   corregir después.
 - **Dejar visible un `conditional` o un `info_text`-solo-para-otro-componente**
   (viola R1).
+- **Ponerle `conditionalDisplay` a un `conditional` interno** — si no se cumple, el valor no
+  se guarda (§3.9).
 - **Mostrar un lookup filtrado con estado vacío** en vez de condicionarlo a un
   flag automático (R2).
 - **Apuntar un `conditionalDisplay` (o la condición de una `blockingRule`) directo
   a un `info_text` OCULTO** — nunca resuelve, lee `undefined` para siempre y el
   campo queda visible siempre (R5). Interponé un `conditional`.
-- **Usar un operador del juego equivocado** — `gte`/`lte`/`in` solo existen en
-  `conditional.branches`; `is-empty`/`not-contains`/`all-selected`/
-  `not-all-selected` solo en `conditionalDisplay`/`blockingRules` (§3.9). Falla en
-  silencio.
+- **Usar un operador del vocabulario equivocado** — hay cinco (§3.9): `gte`/`lte`/`in` solo
+  existen en `conditional.branches`; `is-empty`/`not-contains`/`all-selected`/
+  `not-all-selected` solo en `conditionalDisplay`/`blockingRules`; los de task template van con
+  guion bajo; `filters` de un `dataSource` usa `eq`/`neq`. Falla en silencio (o cae a
+  `equals`).
+- **Esperar que una rama de `conditional` compare fechas** con `greater-than`/`less-than`:
+  solo compara números (§3.9); la rama nunca matchea y cae al default.
+- **`valueField: "id"` en un `dataSource`** — no existe esa columna: el select queda sin
+  opciones. Usá un value de `column_mapping` (R12).
+- **`acceptedFileTypes` con MIME types** — son extensiones con punto (`".pdf"`); con MIME
+  se rechaza todo archivo (§3.3).
+- **Grupos sin `startExpanded`** — arrancan colapsados (§3.14).
+- **Enviar por `forms_submit_*` un form con derivados sobre un `info_text` dinámico sin mandar
+  su valor resuelto**, o contar con que el servidor valide `required`/`blockingRules` (§0).
+- **Declarar `systemManaged` en `forms_create_form`** — se rechaza siempre (el form nace sin
+  PK); el orden es crear → PK → `forms_update_form` (§3.9.2).
 - **Mandar un schema con grupos + campos sueltos sin `layout`** — el orden que ve
-  el usuario no es el de `components[]`: sin `layout` van todos los grupos primero
-  (§3.15).
+  el usuario depende de quién reconstruya el `layout` (el builder pone todos los grupos
+  primero), y un `layout` incompleto **oculta** lo que no lista (§3.15).
 - **Cargar en loop sin `skip_notifications: true`** — ya costó 14.351 correos
   reales a clientes en un solo incidente (§0).
 - **Y el error espejo: creer que `skip_notifications` solo calla correos.** También
@@ -2087,7 +2501,7 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
 - **Renombrar labels de un form-maestro sin reconciliar referencias** contra el
   `column_mapping` real (R12) ni repoblar el recurso después (R13).
 - **Modelar una columna de maestro como `info_text` oculto** en vez de
-  `conditional`/`calculation` (R14) — la excepción que lo salva no corre en forms
+  `conditional`/`calculation` (R14) — la vía "columna de maestro" no corre en forms
   públicos y es fail-closed ante cualquier error: la columna queda vacía sin que
   nada avise.
 - **Calcular una EDAD en años con `datediff` (días) → `divide` por `365.25` →
@@ -2103,9 +2517,8 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
   mismo submit — se rechaza siempre; primero se envía la respuesta, después se
   adjunta (§4.6).
 - **Usar `forms_submit_attachment` para archivos grandes** en vez de
-  `forms_begin_attachment_upload` + `forms_finish_attachment_upload` — el
-  transporte base64 en una sola tool-call es no-determinístico documentadamente,
-  sin tamaño "seguro".
+  `forms_begin_attachment_upload` + `forms_finish_attachment_upload` — no corrompe bytes,
+  pero obliga al agente a emitir todo el base64 como texto (lento y frágil; §4.6).
 - **Confundir `forms_list_notifications` (cola de envíos) con
   `forms_list_custom_notifications` (configuración)** — son preguntas distintas
   ("¿por qué no llegó?" vs "¿a quién le llega?").
@@ -2117,7 +2530,7 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
   — se RECHAZAN explícitamente (no están en su whitelist); cada uno tiene su
   propia tool, o no tiene tool todavía (§0).
 - **Dar por hecho que "sin roles asignados" significa "abierto a todo el
-  proyecto"** — es exactamente lo contrario (§4.9). Los roles se asignan por MCP
+  proyecto"** — es exactamente lo contrario, al ver y al enviar (§4.9). Los roles se asignan por MCP
   (`forms_set_form_role`); no cierres un form privado sin hacerlo o sin avisar.
 - **Inventar el shape exacto de `conditional.branches[]` o `link_required`** sin
   haberlo confirmado — construir una vez en la UI y leer con `forms_get_form` es
@@ -2135,130 +2548,23 @@ de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
 
 ---
 
-## 7. Traducir un XLSForm (ODK / KoBo / Smap / KontrolID) a DynamoForms
+## 7. Traducir un XLSForm / ODK / KoBo / Smap a DynamoForms
 
-Caso típico: el cliente entrega un `.xlsx` con hojas `survey`, `choices` y `settings`
-(columnas como `relevant`, `calculation`, `choice_filter`, `appearance`). Si además
-trae columnas `key`/`key_policy`, `data_survey`, `pdfmapsource…` o `role::<rol>`, es
-**Smap/KontrolID**. Esta sección es el mapa de traducción para hacerlo bien **form
-por form**. Para muchos forms, o si además hay datos históricos que cargar, el camino es
-la skill `forms-legacy-migration` (etapa 0.5, `extract-schema.mjs`), que automatiza la
-parte mecánica y deja en avisos lo que pide criterio.
+**La traducción XLSForm/ODK/KoBo/Smap → DynamoForms vive en la skill `xlsform-translator`.**
+Esta skill (forms-builder) es el DESTINO: define qué se puede construir y cómo. Para armar
+la traducción, `xlsform-translator` consulta de acá:
 
-**Regla:** la traducción mecánica (tipos, textos, opciones, grupos) es la parte fácil.
-Lo que define si el form queda bien son las **referencias externas** (`pulldata`,
-`search()`, `choice_filter`), la lógica (`relevant`, `calculate`, `constraint`) y las
-inconsistencias del XLS de origen. Esas tres cosas se deciden, no se traducen a ciegas.
+- Catálogo de tipos y su config: §3 (qué tipo equivale a qué, `acceptedFileTypes`, `maxLength`).
+- Lógica: `conditionalDisplay` y los cinco vocabularios de operadores (§3.9), `conditional`
+  y `calculation` (§3.8, §3.9), `age` (§3.7.1), `blockingRules` (§4.10, solo cliente).
+- Lookups (`pulldata`, `search()`, `choice_filter`): shared resources (§4.1, R12, R13) e
+  `info_text` con `dynamicContent` (§3.5, R5, R8, R9).
+- Grupos, repetidores y orden: §3.14 (tope 100 instancias) y §3.15 (`layout`).
+- Identidad del registro, tareas y cascadas: PK y modos (R10, R11, §4.3), plantillas de
+  tarea (§4.2), cascadas (§4.12), roles y acceso (§4.9).
+- Límites de la plataforma: adjuntos (§4.6), exclusiones de la carga masiva (§1.2), offline
+  (§4.11), y qué valida el servidor en un envío por MCP (§0).
+- Verificación de lo construido: playbook (§5).
 
-### 7.1 Tipos (`survey.type`)
-
-| XLSForm | DynamoForms | Nota |
-|---|---|---|
-| `text` | `text` (`textarea` si `appearance: multiline`) | `maxLength` 300/1000 por default del builder |
-| `integer`, `decimal`, `range` | `number` | |
-| `select_one L` | `radio` (pocas opciones) o `select` (`appearance: minimal/autocomplete`, o muchas) | value = `name`, label = `label` (ver 7.4) |
-| `select_multiple L` | `checkbox` | guarda **array** (R16) |
-| `select_one` con `search('X')` o `select_one_from_file X.csv` | `select` con `dataSource` sobre un shared_resource | ver 7.3 |
-| `date` / `time` | `date` / `time` | |
-| `dateTime` | `date` + `time` (no hay tipo fecha-hora) | `defaultToNow: true` si era "fecha de registro" |
-| `image` | `image_single` (`appearance: new` → `cameraOnly: true`) | |
-| `image` con `appearance: signature` | `signature` | |
-| `image` con `annotate`/`draw` | `image_single` | se pierde el dibujo; avisar |
-| `file` | `file_single` | |
-| `audio`, `video` | sin equivalente utilizable | el container de adjuntos no admite audio/video (§4.6) |
-| `geopoint` | `location` | `geotrace`/`geoshape`: sin equivalente |
-| `barcode` | `qr` en modo `read` solo si el código matchea un maestro (§3.13); si no, `text` | |
-| `note` | `info_text` (`content` estático) | con `${x}` en el texto → `dynamicContent` (`sourceType: form_component`) o un lookup (7.3) |
-| `calculate` | `calculation` (aritmética), `conditional` (`if()`), lookup `info_text` (`pulldata`), o se descarta | ver 7.2 |
-| `acknowledge` | `radio` de una opción, o `link_required` si el "acepto" depende de abrir un enlace | |
-| `begin group` / `end group` | `FormGroup` | `field-list` no aplica; mandá `layout` (§3.15) |
-| `begin repeat` | `FormGroup` con `isRepeater: true` | `repeat_count` → `repeaterMode: dynamic/static`; tope 20 instancias (§3.14) |
-| `start`, `end`, `today`, `deviceid`, `username`, `audit` | se descartan | la plataforma ya guarda fecha, usuario y versión de la respuesta |
-| `rank`, `trigger` | sin equivalente | avisar |
-
-### 7.2 Columnas
-
-| XLSForm | DynamoForms |
-|---|---|
-| `required: yes` | `required: true` (`required_message` no tiene equivalente) |
-| `hint` | `helpText` |
-| `label` con `${x}` | sin interpolación en labels: mostrá el valor con un `info_text` |
-| `relevant` | `conditionalDisplay` (campo o grupo, R3). `${x}='v'` → `equals`; `selected(${x},'v')` → `contains`; `${x}!=''` → `not-empty`; varias condiciones → `conditions[]` + `conditionsLogic` AND/OR. XPath con aritmética, `count()` o mezcla de and/or anidados → interponé un `conditional` que calcule el flag y condicioná contra él (R2/R5) |
-| `constraint` | `text`: `textConfig.pattern` (regex). Rangos numéricos o reglas cruzadas → `blockingRules` (§4.10, **solo cliente**). `constraint_message` → `message` |
-| `choice_filter` | `dataSource.dynamicFilter` (`dependsOn` + `field`) sobre un shared_resource. Con opciones estáticas filtradas hace falta un maestro (7.3) |
-| `default` | `today()`/`now()` → `defaultToNow: true`. Un default estático: no verificado — construilo una vez en la UI y leelo |
-| `readonly: yes` | en un `note`, nada. En un campo de captura no hay "solo lectura" genérico: heredado de una tarea (`isEditable: false`), calculado, o `systemManaged` (§0). Un `select` de solo lectura del XLS suele ser un error del XLS: preguntá |
-| `appearance` | `minimal`/`autocomplete`/`search` → `select`; `likert`/`horizontal` → `radio`; `multiline` → `textarea`; `new` → `cameraOnly` |
-| `settings.instance_name` | sin equivalente (si identifica el registro, es candidato a `auto_id` o PK) |
-| `settings.key` / `key_policy` (Smap) | PK lógica + prefill: `forms_set_form_pk` (R10/R11) |
-| `role::<rol>` (Smap, permisos por fila/campo) | solo hay control de acceso **por form** (`forms_set_form_role`, §4.9); el filtro por fila o por campo no tiene equivalente — avisar |
-
-### 7.3 `pulldata`, `search()` y referencias a otros formularios
-
-En ODK/Smap un form "lee" datos ajenos de dos formas: un **CSV adjunto** al form
-(`pulldata('lista','col','col_llave',${llave})`, `search('lista')`) o, en Smap, **otro
-formulario** del mismo servidor (fuentes `linked_s…`). **DynamoForms no tiene CSV
-adjuntos: toda fuente de consulta es un form + su shared_resource.** El patrón es
-siempre el mismo:
-
-```
-form FUENTE (maestro) ──trigger──▶ shared_resource (tabla espejo, columnas elegidas)
-                                         │
-             ┌───────────────────────────┼─────────────────────────────┐
-             ▼                           ▼                             ▼
-  select con dataSource        info_text con dynamicContent      conditional que lee
-  (= search / choice_filter)   (= pulldata + note)               ese info_text (= pulldata
-                                                                  usado en relevant)
-```
-
-**Pasos:**
-
-1. **Identificá la fuente** de cada `pulldata`/`search` (el primer argumento).
-   - ¿Es otro formulario que también se migra? Ese form se vuelve **maestro**: se
-     migra PRIMERO y lleva el kit completo (R10: PK, prefill, baja y reactivación).
-   - ¿Es un CSV estático (catálogo, padrón)? Se crea un form maestro con esas columnas,
-     se carga el CSV (en loop con `skip_notifications: true`, §0) y se le pone el kit.
-   - ¿Ya existe en Dynamo? `forms_list_shared_resources({ project_id })` y buscalo por
-     columnas, no solo por nombre.
-2. **Creá el shared_resource** (`forms_create_shared_resource`) con la columna llave
-   + todas las columnas que los `pulldata` leen.
-3. **Traducí los nombres de columna.** El nombre en Dynamo sale del **label** del
-   componente del maestro (R12), no del encabezado del CSV: `Documento_key` puede
-   llamarse `identificacion`. Usá los values de `column_mapping`. Para comprobar que las
-   llaves existen: `forms_check_shared_resource_values`.
-4. **Traducí cada consumidor:**
-
-| XLSForm | DynamoForms |
-|---|---|
-| `select_one L` + `appearance: search('lista')` | `select` con `dataSource: { type: "shared_resource", resourceId, valueField: <llave>, labelField: <columna legible> }` |
-| `choice_filter: col = ${otro}` | `dataSource.dynamicFilter: { dependsOn: "comp-otro", field: "<col>" }` |
-| `calculate = pulldata('lista','Nombre','llave',${sel})` + `note "Nombre: ${Nombre}"` | UN `info_text` visible con `dynamicContent`: `dataSources[{ sourceType: "shared_resource", resourceId, operation: "first", fields: ["nombre"], dynamicFilter: { dependsOn: "comp-sel", field: "llave" }, placeholder: "nombre" }]`, `template: "Nombre: {{nombre}}"`. Varios `pulldata` de la misma fila = varios `dataSources` en el mismo `info_text` |
-| `pulldata` usado en un `relevant` | `info_text` oculto (raw) + `conditional` que lo lee + `conditionalDisplay` contra el `conditional` (R5 caso 3, R8) |
-| `pulldata` que tiene que quedar **guardado** como dato | `info_text` **visible** con template solo `{{x}}`. Oculto no se persiste (R14); que el visible sí quede en `response_data` se infiere de R14 — confirmalo con `forms_list_form_responses` en el primer envío |
-| contar o traer el último registro de otro form | `info_text` con `operation: "count"` / `"last"` sobre su shared_resource (R9) |
-
-5. **No es `pulldata` aunque lo parezca:**
-   - Llevar datos de un form a otro en un **flujo** (la respuesta de A abre una tarea en
-     B ya precargada) → plantilla de tarea con `inheritance_mapping` (§4.2).
-   - **Modificar** registros de otro form cuando se guarda este → cascada (§4.12).
-   - Editar un registro existente buscándolo por llave → PK + prefill (R10).
-
-6. **Con muchos forms, primero el grafo.** Listá todas las fuentes que aparecen en
-   `pulldata`/`search`/`choice_filter` de todos los XLS, y migrá en orden: maestros
-   sin dependencias → maestros que dependen de otros → forms operativos. Una fuente
-   que no existe en Dynamo bloquea a todos sus consumidores.
-
-### 7.4 Decisiones que no se traducen solas
-
-- **Value de las opciones:** si se van a cargar datos históricos, usá el `name` del XLS
-  como `value` (es lo que guarda el legado) y el `label` como texto. Si el form nace
-  sin histórico, el value puede ser legible, pero decidilo una sola vez por proyecto.
-- **XLS inconsistente** (1 de 26 ítems obligatorio, un select en solo lectura, errores
-  de tipeo): no lo copies en silencio ni lo "arregles" en silencio. Listalo y que el
-  dueño decida; con muchos forms, fijá una **política** (ej. "todo ítem de inspección
-  es obligatorio") en vez de preguntar form por form.
-- **Metadatos** (`start`, `end`, `deviceid`): descartalos y decí que la plataforma ya
-  los registra.
-- **Verificá lo construido**, no solo el schema: un envío de prueba (o la vista
-  previa) con una llave real para ver que el lookup resuelve. Un `dynamicFilter.field`
-  mal escrito no da error: devuelve "Sin datos".
+Si una skill de traducción necesita un dato de destino que esta no tiene, es un hueco de
+esta skill: corregilo acá, no lo dupliques en la skill de traducción.
