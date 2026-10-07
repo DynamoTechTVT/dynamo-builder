@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) via MCP tools (forms_create_form, forms_update_form, forms_set_form_pk, forms_set_form_mode, forms_create_shared_resource, forms_create_task_template, forms_set_form_consent_config, forms_set_form_analytics, etc.) for any Dynamo client/project. Covers the full component catalog (27 field types), the 4 intake typologies (public form, private form, bulk upload, task template), and every ecosystem integration (shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF, attachments/storage, analytics, consent, form roles, blocking rules, conditional display, repeaters, offline). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist. For a zero-context agent building a production-quality, well-integrated form end-to-end.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) via forms_* MCP tools for any Dynamo client/project, or translating an XLSForm (ODK/KoBo/Smap/KontrolID) into one — including pulldata/search() lookups mapped to shared resources. Covers the 27 field types, the 4 intake typologies (public, private, bulk upload, task template) and every integration: shared resources/master data, task templates, PK + activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist, for a zero-context agent building a production-quality form end-to-end.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -30,17 +30,23 @@ eso aplica.
 
 ---
 
-## 0. Inventario de tools MCP `forms_*` (34 tools) + `dynamo_session_status`
+## 0. Inventario de tools MCP `forms_*` (66 tools al 2026-10-07) + `dynamo_session_status`
 
-**34 es la superficie del gateway** (`mcp.dynamotech.co`); el paquete `forms-mcp`
-exporta 35 — la excluida es `forms_session_status`, que el gateway no sirve
-(`mcp-dynamo/packages/mcp-gateway/dist/manifest.js`). Si corrés el server local en
-stdio (no por gateway) la tenés disponible, y a diferencia de `dynamo_session_status`
-**sí recibe `project_id`** (`forms-dynamo/mcp/src/tools/write.ts:364`) — respondiendo
-justo la pregunta "¿tengo permiso en el proyecto X?" que el párrafo de abajo declara
-incontestable para quien entra por el gateway.
+**66 es la superficie del gateway** (`mcp.dynamotech.co`, `forms` 1.41.1 según
+`dynamo_session_status().versiones.forms`, contada el 2026-10-07). La superficie crece
+casi cada semana — **no confíes en este número ni en la tabla de abajo como lista
+cerrada**: la fuente de verdad es lo que devuelve `ToolSearch`. Si una tool que
+necesitás no aparece en la tabla, buscala igual antes de declarar un gap; y si esta
+skill dice "UI-only" de algo que sí tiene tool, la skill está desfasada — usá la tool
+y corregí la skill. El paquete `forms-mcp` exporta además `forms_session_status`, que
+el gateway no sirve (`mcp-dynamo/packages/mcp-gateway/dist/manifest.js`). Si corrés el
+server local en stdio (no por gateway) la tenés disponible, y a diferencia de
+`dynamo_session_status` **sí recibe `project_id`** (`forms-dynamo/mcp/src/tools/write.ts`)
+— respondiendo justo la pregunta "¿tengo permiso en el proyecto X?" que el párrafo de
+abajo declara incontestable para quien entra por el gateway.
 
-Cargalas con `ToolSearch({query: "forms_", max_results: 40})` al empezar. Antes de
+Cargalas con `ToolSearch({query: "forms_", max_results: 80})` al empezar (con 40 se
+cortan). Antes de
 escribir nada, `dynamo_session_status({})` te dice quién sos, en qué ambiente y qué
 permisos tenés en los 4 dominios de Dynamo (ops/analytics/forms/auth) — corré esto
 primero si no estás seguro de tu rol en el proyecto destino.
@@ -59,16 +65,22 @@ tenés que tener resuelto ANTES de llamarlas.
 
 | Categoría | Tools | Notas |
 |---|---|---|
-| Form (CRUD) | `forms_create_form`, `forms_get_form`, `forms_list_forms`, `forms_update_form`, `forms_copy_form`, `forms_delete_form`, `forms_list_schema_versions` | `forms_update_form.patch` es whitelist estricta: `title, description, schema, is_public, status, folder_id, is_favorite`. Cualquier otro campo se **rechaza**, no se ignora. `forms_create_form` además acepta `folder_id`, y rechaza un schema con `groups:[]` **y** `components:[]` ("Schema vacío no permitido"). `forms_list_schema_versions` lee los snapshots inmutables (`form_schema_versions`, escritos por trigger en cada UPDATE de `forms.schema`) — **no restaura**: restaurar es un `forms_update_form` explícito con el `schema_snapshot` que leíste. `forms_delete_form` es la ÚNICA operación destructiva/irreversible de las 34 — ver callout debajo de los gaps. |
+| Form (CRUD) | `forms_create_form`, `forms_get_form`, `forms_list_forms`, `forms_update_form`, `forms_copy_form`, `forms_delete_form`, `forms_list_schema_versions` | `forms_update_form.patch` es whitelist estricta: `title, description, schema, is_public, status, folder_id, is_favorite`. Cualquier otro campo se **rechaza**, no se ignora. `forms_create_form` además acepta `folder_id`, y rechaza un schema con `groups:[]` **y** `components:[]` ("Schema vacío no permitido"). `forms_list_schema_versions` lee los snapshots inmutables (`form_schema_versions`, escritos por trigger en cada UPDATE de `forms.schema`) — **no restaura**: restaurar es un `forms_update_form` explícito con el `schema_snapshot` que leíste. `forms_delete_form` es la única operación que borra un form — ver callout debajo de los gaps. `patch.schema` acepta además `systemManaged: { default? }` por componente: el campo SOLO lo escriben las cascadas (§4.12); exige que el form ya tenga PK. |
+| Carpetas | `forms_list_folders`, `forms_create_folder`, `forms_update_folder`, `forms_delete_folder` | Mover un form a una carpeta: `forms_update_form({ patch: { folder_id } })`. `forms_delete_folder` pide `expected_name` y por defecto rechaza si no está vacía; con `force:true` el contenido SUBE un nivel (nunca borra forms). La UI ordena por nombre: prefijos `1.`, `2.` fijan el orden. En la raíz no hay unicidad de nombre: listá antes de crear para no duplicar al reintentar. |
 | Modo y PK | `forms_set_form_mode`, `forms_set_form_pk` | Van por su propia tool — **NO** entran en el patch de `forms_update_form`. |
 | Analytics | `forms_set_form_analytics` | Flag simple `forms.has_analytics`. |
 | Consentimiento | `forms_list_consent_purposes`, `forms_set_form_consent_config`, `forms_get_consent_status`, `forms_list_consent_records`, `forms_record_client_attestation` | Catálogo cerrado de finalidades — no se crean finalidades nuevas por acá. |
 | Recursos compartidos | `forms_create_shared_resource`, `forms_list_shared_resources`, `forms_check_shared_resource_values` | Solo catálogo — nunca vuelca el contenido de la tabla dinámica. |
-| Plantillas de tarea | `forms_create_task_template`, `forms_update_task_template`, `forms_list_task_templates`, `forms_list_tasks` | Los 4 tabs (General/Asignación/Herencia/Filtros) en una sola llamada, con pre-vuelo de validación. |
-| Notificaciones | `forms_list_custom_notifications`, `forms_update_custom_notification`, `forms_list_notifications`, `forms_retry_notification` | **Solo edita** destinatarios/activo de una notificación YA creada — no hay tool para crear una nueva (ver §4.4). |
+| Plantillas de tarea | `forms_create_task_template`, `forms_update_task_template`, `forms_list_task_templates`, `forms_list_tasks` | Los 4 tabs (General/Asignación/Herencia/Filtros) en una sola llamada, con pre-vuelo de validación. Aceptan también `one_task_per_response`, `allow_submit_after_due`, `notify_on_assign`, `start_date`/`due_date` dinámicos y `auto_complete` (§4.2). |
+| Notificaciones | `forms_list_custom_notifications`, `forms_update_custom_notification`, `forms_list_notifications`, `forms_retry_notification` | Edita una notificación de canal email YA creada: `targets`, `is_active`, `subject`, `body_content`, `pdf_template_id`, `pdf_filename_template`. **No** crea una nueva ni toca `include_pdf` ni las condiciones (§4.4). |
+| Plantillas PDF | `forms_list_pdf_templates`, `forms_create_pdf_template`, `forms_update_pdf_template`, `forms_begin_pdf_template_upload` + `forms_finish_pdf_template_upload` | CRUD completo de plantillas genéricas y overlay, incluida la subida del PDF base. Sin delete físico: la baja es `is_active:false`. Detalle en la skill `forms-pdf-builder`. |
+| Roles y accesos | `forms_list_project_roles`, `forms_create_project_role`, `forms_delete_project_role`, `forms_set_user_role`, `forms_list_form_roles`, `forms_set_form_role`, `forms_list_menu_access`, `forms_grant_menu_access`, `forms_set_responses_level` | Lo que antes era UI-only (pantalla "Roles del Proyecto" y tab "Control de Acceso" del form). Ver §4.9. |
+| Cascadas entre forms | `forms_list_cascade_rules`, `forms_set_cascade_rule`, `forms_preview_cascade`, `forms_list_cascade_log` | Al guardar una respuesta del form A, versiona respuestas vivas del form B enlazadas. §4.12. |
+| Reglas programadas | `forms_list_schedule_rules`, `forms_set_schedule_rule`, `forms_run_schedule_rules`, `forms_list_schedule_runs`, `forms_list_schedule_occurrences`, `forms_void_schedule_occurrence` | Motor diario (cadencias por fecha ancla o calendario). §4.13. |
 | Respuestas | `forms_list_form_responses`, `forms_deactivate_responses` | Baja lógica, nunca borrado físico; sin operación inversa por MCP. `reason` es OBLIGATORIO (no vacío tras trim) y **efecto colateral no opcional**: las tareas vinculadas en "Pendiente"/"En Progreso" pasan a "Rechazado" en la misma transacción. `forms_list_form_responses` tiene tope duro de 500 (default 50) y devuelve `response_data` completo — paginá con `offset`/`since`, no vuelques PII de más al contexto. |
 | Envío de respuestas | `forms_submit_public_response`, `forms_submit_private_response`, `forms_submit_task_response` | Solo `response_data` — nunca adjuntos/firma/ubicación inline (se rechaza cualquier `data:` URL). Los dos primeros aceptan `form_version` (leelo de `forms_get_form(...).current_version`): es el guard de staleness que rechaza el envío si el schema cambió entre que lo leíste y que enviaste. `forms_submit_task_response` recibe `task_id` (no `form_id`) y cierra la tarea como "Completado" en la MISMA transacción. |
-| Adjuntos / storage | `forms_begin_attachment_upload` + `forms_finish_attachment_upload` (recomendada por defecto), `forms_submit_attachment` (solo archivos triviales) | Operan sobre una `form_response_id` **ya enviada**. |
+| Adjuntos / storage | `forms_begin_attachment_upload` + `forms_finish_attachment_upload` (recomendada por defecto), `forms_submit_attachment` (solo archivos triviales), `forms_request_attachment_upload` + `forms_get_attachment_upload` (una persona sube por su navegador), `forms_get_attachment_delivered_links` | Las tres primeras operan sobre una `form_response_id` **ya enviada**. La vía de link humano sirve para clientes sin salida a `*.blob.core.windows.net` (p.ej. claude.ai) y admite modo borrador, antes de enviar (§4.6). |
+| Diagnóstico QA | `forms_get_pdf_access_token` | Inerte en PROD (flag apagado): devuelve 42501 incluso a un global-admin. |
 | Sesión | `dynamo_session_status` | No es `forms_*` — vive en el namespace `dynamo_*`, cubre los 4 dominios. |
 
 **⚠️ `skip_notifications` en `forms_submit_private_response`** (default `false`, **solo
@@ -99,22 +111,19 @@ deducibles del nombre:
 **Gaps conocidos de superficie MCP** (no inventar workarounds — avisar al usuario y,
 si hace falta, que lo resuelva un admin desde la UI):
 
-- **Roles de acceso a un form privado** (`form_roles`) — no existe tool MCP para
-  asignarlos. Se configura en la UI (`FormRoleManager`, tab "Control de Acceso" de
-  `/forms-management/:id`). Ver §4.9.
 - **`offline_enabled` y la ventana de disponibilidad** (`window_start_date`,
   `window_end_date`, `window_start_time`, `window_end_time`, `window_weekdays`,
   `window_timezone`) — `forms_get_form` sí las devuelve como lectura, pero no hay
   tool para **escribirlas**. Estos campos no están en la whitelist de
   `forms_update_form.patch`.
-- **Crear una notificación nueva** (condiciones, asunto, cuerpo, `include_pdf`,
-  plantilla PDF) — solo existe tool para editar `targets`/`is_active` de una
-  notificación que ya existe. La creación es UI-only (`CustomNotificationsManager`
-  / `CustomNotificationForm`) hoy.
-- **Plantillas PDF** (crear/editar overlay o `field_visibility`) — no hay tool.
-  `forms_copy_form` clona las FILAS de `form_pdf_templates` al copiar un form pero
-  NO copia el archivo base en Storage (`pdf_storage_copies` en la respuesta lista
-  lo pendiente).
+- **Crear una notificación nueva** (y editar sus condiciones o `include_pdf`) —
+  `forms_update_custom_notification` edita destinatarios, activo, asunto, cuerpo y
+  plantilla PDF de una que YA existe, pero la creación sigue siendo UI-only
+  (`CustomNotificationsManager` / `CustomNotificationForm`).
+- **Copiar el PDF base al clonar un form** — `forms_copy_form` clona las FILAS de
+  `form_pdf_templates` pero NO el archivo en Storage (`pdf_storage_copies` lista lo
+  pendiente). Se repara subiendo el PDF otra vez con `forms_begin_pdf_template_upload`
+  pasando el `template_id` de la copia.
 - **Editar o repoblar un shared_resource** tras renombrar labels (R12) o backfillear
   filas existentes (R13) — **no hay tool MCP**: `forms_create_shared_resource` crea y
   `forms_list_shared_resources` lista, pero no se puede corregir uno existente desde el
@@ -139,7 +148,7 @@ si hace falta, que lo resuelva un admin desde la UI):
   la whitelist de `forms_update_form.patch` ni tiene tool propia. Si el pedido lo
   necesita, avisá que es UI-only.
 
-**⚠️ `forms_delete_form` — la única operación irreversible de las 34 tools.**
+**⚠️ `forms_delete_form` — la operación más destructiva de la superficie.**
 Borra FÍSICAMENTE un form (`forms_admin_delete_form`), en CASCADE: respuestas,
 adjuntos, ubicaciones, versiones de schema, referencias a shared_resources y
 clasificación de datos. La auditoría biométrica (`biometric_audit`) **no** se borra:
@@ -213,7 +222,7 @@ explícitas — ver R10/R11 abajo):
 - ¿Necesita reglas de bloqueo cross-field (no solo mostrar/ocultar, sino impedir
   el envío)?
 - ¿Necesita control de acceso por rol (no cualquier usuario del proyecto debería
-  verlo)? — recordá que hoy esto es UI-only (§4.9).
+  verlo)? ¿Qué rol, y ese rol ya existe en el proyecto? (§4.9 — se configura por MCP).
 
 **No adivines PK, modo, o roles si el pedido no los especifica.** Preguntá. Un
 `pk_field_id` mal elegido o un modo mal configurado es difícil de corregir después
@@ -1439,11 +1448,25 @@ envío de prueba que quiera verificar la cadena: para eso, envío sin el flag.
   tarea, aunque el remitente ya tenga otra Pendiente; reprocesar la MISMA respuesta
   sigue dando una sola tarea. Es lo que necesita cualquier flujo donde un mismo
   responsable acumula ítems de varias respuestas (ej. ítems de varias actas o solicitudes).
-- **Dónde se activa:** en la UI, pestaña General del modal ("Crear una tarea por
-  cada respuesta"). `forms_list_task_templates` ya lo devuelve, pero
-  `forms_create_task_template` / `forms_update_task_template` **todavía no lo
-  aceptan** [gap al 2026-09-18, ops #3886: el cambio de `mcp/src` no quedó publicado
-  en forms-mcp 1.19.0]. Mientras tanto: crear por MCP y activar el interruptor en la UI.
+- **Dónde se activa:** `one_task_per_response: true` en `forms_create_task_template`
+  (default `false`) o en el `patch` de `forms_update_task_template` (si no lo mandás,
+  conserva el valor). En la UI es el interruptor "Crear una tarea por cada respuesta"
+  de la pestaña General. El gap de ops #3886 (MCP no lo aceptaba) quedó cerrado:
+  verificado en el schema de la tool el 2026-10-07 (forms 1.41.1).
+
+#### Otros parámetros de la plantilla (verificados en el schema de la tool, 2026-10-07)
+
+- `allow_submit_after_due` (default `false`): permite responder una tarea vencida.
+  Cambiarlo en un `patch` **propaga de inmediato** a las tareas ABIERTAS de la plantilla
+  (desbloquea o vuelve a bloquear); las cerradas no se tocan.
+- `notify_on_assign` (default `true`): aviso al asignado cuando nace la tarea.
+- `start_date` / `due_date`: `{ mode: "static" }` (default) o
+  `{ mode: "dynamic", source_field_id, offset_days }` — la fecha sale de un campo del
+  form ORIGEN más un desplazamiento (−3650..3650 días), en vez de contarse desde la
+  creación.
+- `auto_complete`: cierre automático de la tarea contra pagos/registros de otro form
+  (caso cobros). Contrato largo y específico: leé la descripción de la tool antes de
+  usarlo; no lo armes de memoria.
 
 #### Tipos compatibles en `inheritance_mapping` (origen → destino)
 
@@ -1561,8 +1584,9 @@ reciente por PK, queda solo el aviso.
 ### 4.4 Notificaciones
 
 **Tools:** `forms_list_custom_notifications` (CONFIG — destinatarios, condición,
-canal), `forms_update_custom_notification` (edita destinatarios/activo de una
-existente), `forms_list_notifications` (COLA/log de envíos — diagnóstico de "¿por
+canal, asunto, cuerpo, plantilla PDF), `forms_update_custom_notification` (edita
+`targets`, `is_active`, `subject`, `body_content`, `pdf_template_id` y
+`pdf_filename_template` de una existente), `forms_list_notifications` (COLA/log de envíos — diagnóstico de "¿por
 qué no llegó?"), `forms_retry_notification`.
 
 ```
@@ -1601,11 +1625,22 @@ así que ese es el único rastro que queda — guardalo si el cambio importa.
 referencian esa fila por `centralized_notification_id` en `task_templates` (§4.2).
 No es deducible desde el nombre de la tool.
 
-**Gap importante:** no hay tool para CREAR una notificación nueva (condiciones,
-asunto/cuerpo, `include_pdf`, plantilla). Si el pedido requiere una notificación
-que no existe todavía, avisá que ese paso es UI-only
-(`CustomNotificationsManager` en el tab "Notificaciones" del form) — no lo
-simules ni lo inventes por otra vía.
+Más campos editables de una notificación email (verificados en el schema, 2026-10-07):
+
+- `subject` (1–500) y `body_content` (1–20000): **no** aceptan `null` ni `""` (un CHECK
+  exige ambos en canal email). Usan el mismo motor de variables que el nombre del PDF
+  (`{{form_title}}`, `{{<label_normalizado_de_un_campo>}}`).
+- `pdf_template_id`: qué plantilla PDF usa; `null` explícito vuelve a la default del
+  form. Se valida que sea del MISMO form. **Asignarla no activa el adjunto**: eso es
+  `include_pdf`, que esta tool no toca.
+- `pdf_filename_template` (≤500): nombre de descarga del PDF; `""` se guarda como NULL
+  (vuelve a `<response_id>.pdf`).
+
+**Gap vigente:** no hay tool para CREAR una notificación nueva, ni para editar sus
+`conditions` o su `include_pdf`. Si el pedido requiere una notificación que no
+existe todavía, avisá que ese paso es UI-only (`CustomNotificationsManager` en el tab
+"Notificaciones" del form) y, una vez creada, terminá de configurarla por MCP — no la
+simules ni la inventes por otra vía.
 
 Diagnóstico de entrega: `forms_list_notifications({ project_id, status:
 "failed", include_logs: true })` — `status` va `pending → processing → sent |
@@ -1629,8 +1664,13 @@ del original** — la RPC no acepta renombrar en el mismo paso; encadená
 `forms_update_form` sobre el `new_form_id` devuelto.
 
 Todo form nace con una plantilla genérica default (trigger automático al
-crearlo con `forms_create_form`). Crear/editar plantillas overlay o
-`field_visibility` es **UI-only** hoy (`PdfTemplatesManager`) — no hay tool MCP.
+crearlo con `forms_create_form`). Las plantillas se gestionan por MCP:
+`forms_list_pdf_templates`, `forms_create_pdf_template` (genérica u overlay; `overlay`
+exige `pdf_storage_path`), `forms_update_pdf_template` (PATCH: `overlay_config`,
+`field_visibility`, `is_active`, `is_default`, `name`) y la subida del PDF base en dos
+pasos `forms_begin_pdf_template_upload` → PUT → `forms_finish_pdf_template_upload`.
+No hay delete físico (baja = `is_active:false`). El contrato completo del overlay y el
+playbook de diseño viven en la skill `forms-pdf-builder`.
 El PDF se genera bajo demanda al enviar una notificación con `include_pdf: true`
 (§4.4) — no se pre-genera ni hay tool para dispararlo standalone.
 
@@ -1641,6 +1681,16 @@ El PDF se genera bajo demanda al enviar una notificación con `include_pdf: true
 `forms_submit_attachment` (solo archivos triviales — el transporte de
 `content_base64` en una sola tool-call es documentadamente no-determinístico:
 puede truncar o alterar bytes sin avisar, sin importar el tamaño).
+
+**Si tu cliente no tiene salida a `*.blob.core.windows.net`** (p.ej. claude.ai):
+`forms_request_attachment_upload({ form_id, original_field_id, form_response_id? })`
+devuelve un `upload_page_url` para que **una persona** suba hasta `max_files` archivos
+desde su navegador (vence en 30 min); después `forms_get_attachment_upload({ upload_id })`
+re-mide tamaño, sha256 y mime real del blob antes de registrarlo. Sin
+`form_response_id` funciona en modo borrador: vos ponés la referencia devuelta en
+`response_data[original_field_id]` al enviar. Solo campos `file_single`/`file_multiple`
+(no `image_*`). `forms_get_attachment_delivered_links` muestra el link de un adjunto que
+ya salió por correo (no acuña uno nuevo).
 
 **Ninguna de las tools de envío de respuesta acepta adjuntos inline** —
 `forms_submit_public_response`/`forms_submit_private_response`/
@@ -1781,9 +1831,19 @@ expira) acotan el alcance de la atestación cuando el pedido lo especifica.
 
 ### 4.9 Roles de formulario (control de acceso)
 
-**No hay tool MCP para asignar roles** — se configura en la UI
-(`FormRoleManager`, tab "Control de Acceso" de `/forms-management/:id`). Lo que sí
-tenés que saber para diseñar bien el form:
+**Tools** (verificadas en el schema el 2026-10-07; antes esto era UI-only):
+
+| Qué | Tool | Gate |
+|---|---|---|
+| Ver roles del proyecto y quién los tiene | `forms_list_project_roles` | RLS del caller |
+| Crear / borrar un rol | `forms_create_project_role`, `forms_delete_project_role` | **Estricto**: global-admin o project-admin. Borrar falla si el rol está en uso (usuarios, `form_roles`, tareas o plantillas) |
+| Dar o quitar un rol a un usuario | `forms_set_user_role({ project_id, user_id, role_id, assigned })` | Estricto. El usuario tiene que ser miembro del proyecto |
+| Exigir un rol en un form ("Control de Acceso") | `forms_list_form_roles`, `forms_set_form_role({ form_id, role_id, assigned })` | `forms-management` (un delegado también puede) |
+| Delegar un menú de administración | `forms_list_menu_access`, `forms_grant_menu_access` | Estricto. Keys: `forms-management`, `task-templates`, `tasks-management`, `notifications-management`, `shared-resources` |
+| Nivel de Respuestas | `forms_set_responses_level` (`none` = solo lo propio · `viewer` = ve todo · `general` = ve, descarga CSV y desactiva) | Estricto |
+
+Todas son idempotentes (`assigned:true` dos veces no falla). Lo que tenés que saber
+para diseñar bien el form:
 
 - Un **no-admin** accede a un form privado solo si comparte AL MENOS un rol entre
   los que tiene en el proyecto (`user_roles`) y los que el form exige
@@ -1887,6 +1947,47 @@ te toca a vos:
   componentes nuevos "no se renderizan" offline hasta que el cliente refresque el
   schema cacheado. Tenelo en cuenta antes de prometer un cambio urgente en campo.
 
+### 4.12 Cascadas entre formularios (`forms_set_cascade_rule`)
+
+[verificado en el schema de las tools, 2026-10-07] Cuando se guarda una respuesta VIVA
+del form origen que cumple `when` (misma forma que `conditionalDisplay`), el servidor
+**versiona** (edición con historia, no UPDATE en sitio) cada respuesta viva del form
+destino enlazada por `link` que cumple `target_filter`, aplicando `set`. Es la pieza
+para "cuando pase X en el form A, actualizá el registro del form B" (retiros, cambios
+de estado, alta/baja en cascada) — algo que una plantilla de tarea no hace.
+
+- `link`: `{ target_field_id, source: "logical_pk" | { field_id } }` — el campo del
+  destino se compara contra la PK lógica del origen (caso típico) u otro campo.
+- `set`: `[{ field_id, value }]`, con `value` = `{ static }` | `{ source_field }` |
+  `{ source_date_part: { field_id, part: "month"|"year" } }`. **No** puede tocar la PK
+  del destino, un `calculation`/`conditional`/`age` ni un `info_text` (22023).
+- Sin cadenas: un destino habilitado no puede ser origen de otra regla habilitada.
+- **Fail-closed:** si la cascada no puede versionar una fila destino, se **rechaza el
+  guardado del origen** entero.
+- Patrón seguro: crear con `enabled:false` → `forms_preview_cascade({ rule_id,
+  source_response_id, include_diff:true })` sobre 2–3 casos reales → habilitar.
+  `forms_list_cascade_log` muestra después qué filas versionó.
+- Un campo del destino marcado `systemManaged` (§0, `forms_update_form`) solo lo
+  escriben las cascadas: un envío humano que lo cambie se rechaza.
+
+### 4.13 Reglas programadas (`forms_set_schedule_rule`)
+
+[verificado en el schema de las tools, 2026-10-07] Motor diario sobre un form
+(`source_form_id`): una **cadencia** decide qué fechas vencen y una **acción** qué
+pasa en cada vencimiento (caso de origen: cobros mensuales). Cadencias:
+`rolling_months`/`rolling_days` (fecha ancla del registro + cada N),
+`calendar_month` (día N de cada mes, `months` opcional) y `reconcile_sweep`. Las claves
+de `cadence` son lista blanca por tipo: un typo se rechaza con 22023.
+
+- **Siempre** `forms_run_schedule_rules({ project_id, rule_id, dry_run: true })` antes
+  de dejarla correr (es el default). En PROD, una fecha `as_of` distinta de hoy solo se
+  acepta en `dry_run`.
+- Historial: `forms_list_schedule_runs` (conteos) y `forms_list_schedule_occurrences`
+  (ocurrencias, sin PII). `forms_void_schedule_occurrence` anula una para que la
+  próxima corrida la regenere.
+- El contrato de `action`/`value_from`/`source_filter` es largo: leé la descripción de
+  la tool antes de armarlo; no lo inventes.
+
 ---
 
 ## 5. Playbook end-to-end
@@ -1920,9 +2021,11 @@ te toca a vos:
    el `schema` completo actualizado — leé el schema actual con `forms_get_form`
    antes de reemplazarlo, porque `schema` es reemplazo total, no merge).
 8. **Task templates** si el flujo lo requiere (`forms_create_task_template`).
-9. **Notificaciones:** si necesitás una nueva, avisá que ese paso es UI-only
-   (§4.4); si solo hay que ajustar destinatarios de una existente, usá
-   `forms_update_custom_notification`.
+9. **Notificaciones:** si necesitás una nueva, avisá que crearla es UI-only
+   (§4.4); destinatarios, asunto, cuerpo y plantilla PDF de una existente se
+   ajustan con `forms_update_custom_notification`.
+9b. **Acceso:** si el form es privado y lo usan no-admins, `forms_set_form_role`
+   con el rol que corresponde (§4.9). Sin rol, solo lo ven los admins.
 10. **Analytics** si aplica (`forms_set_form_analytics`).
 11. **Consentimiento** si el form captura datos personales
     (`forms_set_form_consent_config`, tras confirmar que existe una política
@@ -1937,9 +2040,9 @@ te toca a vos:
     reales a los destinatarios configurados — pero **si lo que estás verificando es
     una cadena de task templates, ese envío va SIN el flag**: con él no se crea
     ninguna tarea (§0, §4.2) y la cadena parece rota sin estarlo.
-14. **Cerrar avisando lo que falta manualmente** — roles de acceso (§4.9),
-    plantillas PDF custom, notificaciones nuevas, ventana de disponibilidad,
-    `offline_enabled` — todo lo listado en los gaps de §0. No lo des por hecho.
+14. **Cerrar avisando lo que falta manualmente** — notificaciones nuevas, ventana
+    de disponibilidad, `offline_enabled`, modo prueba — todo lo listado en los gaps
+    de §0. No lo des por hecho.
 
 ---
 
@@ -2014,8 +2117,8 @@ te toca a vos:
   — se RECHAZAN explícitamente (no están en su whitelist); cada uno tiene su
   propia tool, o no tiene tool todavía (§0).
 - **Dar por hecho que "sin roles asignados" significa "abierto a todo el
-  proyecto"** — es exactamente lo contrario (§4.9); y asumir que hay una tool
-  MCP para asignarlos, cuando hoy es UI-only.
+  proyecto"** — es exactamente lo contrario (§4.9). Los roles se asignan por MCP
+  (`forms_set_form_role`); no cierres un form privado sin hacerlo o sin avisar.
 - **Inventar el shape exacto de `conditional.branches[]` o `link_required`** sin
   haberlo confirmado — construir una vez en la UI y leer con `forms_get_form` es
   la salida segura (§3.9, §3.5).
@@ -2029,3 +2132,133 @@ te toca a vos:
   `dynamo_session_status` a ciegas** cuando el pedido no lo especificó — esa
   lista no trae nombres; adivinar el proyecto equivocado escribe en el
   workspace de otro cliente (§1.1).
+
+---
+
+## 7. Traducir un XLSForm (ODK / KoBo / Smap / KontrolID) a DynamoForms
+
+Caso típico: el cliente entrega un `.xlsx` con hojas `survey`, `choices` y `settings`
+(columnas como `relevant`, `calculation`, `choice_filter`, `appearance`). Si además
+trae columnas `key`/`key_policy`, `data_survey`, `pdfmapsource…` o `role::<rol>`, es
+**Smap/KontrolID**. Esta sección es el mapa de traducción para hacerlo bien **form
+por form**. Para muchos forms, o si además hay datos históricos que cargar, el camino es
+la skill `forms-legacy-migration` (etapa 0.5, `extract-schema.mjs`), que automatiza la
+parte mecánica y deja en avisos lo que pide criterio.
+
+**Regla:** la traducción mecánica (tipos, textos, opciones, grupos) es la parte fácil.
+Lo que define si el form queda bien son las **referencias externas** (`pulldata`,
+`search()`, `choice_filter`), la lógica (`relevant`, `calculate`, `constraint`) y las
+inconsistencias del XLS de origen. Esas tres cosas se deciden, no se traducen a ciegas.
+
+### 7.1 Tipos (`survey.type`)
+
+| XLSForm | DynamoForms | Nota |
+|---|---|---|
+| `text` | `text` (`textarea` si `appearance: multiline`) | `maxLength` 300/1000 por default del builder |
+| `integer`, `decimal`, `range` | `number` | |
+| `select_one L` | `radio` (pocas opciones) o `select` (`appearance: minimal/autocomplete`, o muchas) | value = `name`, label = `label` (ver 7.4) |
+| `select_multiple L` | `checkbox` | guarda **array** (R16) |
+| `select_one` con `search('X')` o `select_one_from_file X.csv` | `select` con `dataSource` sobre un shared_resource | ver 7.3 |
+| `date` / `time` | `date` / `time` | |
+| `dateTime` | `date` + `time` (no hay tipo fecha-hora) | `defaultToNow: true` si era "fecha de registro" |
+| `image` | `image_single` (`appearance: new` → `cameraOnly: true`) | |
+| `image` con `appearance: signature` | `signature` | |
+| `image` con `annotate`/`draw` | `image_single` | se pierde el dibujo; avisar |
+| `file` | `file_single` | |
+| `audio`, `video` | sin equivalente utilizable | el container de adjuntos no admite audio/video (§4.6) |
+| `geopoint` | `location` | `geotrace`/`geoshape`: sin equivalente |
+| `barcode` | `qr` en modo `read` solo si el código matchea un maestro (§3.13); si no, `text` | |
+| `note` | `info_text` (`content` estático) | con `${x}` en el texto → `dynamicContent` (`sourceType: form_component`) o un lookup (7.3) |
+| `calculate` | `calculation` (aritmética), `conditional` (`if()`), lookup `info_text` (`pulldata`), o se descarta | ver 7.2 |
+| `acknowledge` | `radio` de una opción, o `link_required` si el "acepto" depende de abrir un enlace | |
+| `begin group` / `end group` | `FormGroup` | `field-list` no aplica; mandá `layout` (§3.15) |
+| `begin repeat` | `FormGroup` con `isRepeater: true` | `repeat_count` → `repeaterMode: dynamic/static`; tope 20 instancias (§3.14) |
+| `start`, `end`, `today`, `deviceid`, `username`, `audit` | se descartan | la plataforma ya guarda fecha, usuario y versión de la respuesta |
+| `rank`, `trigger` | sin equivalente | avisar |
+
+### 7.2 Columnas
+
+| XLSForm | DynamoForms |
+|---|---|
+| `required: yes` | `required: true` (`required_message` no tiene equivalente) |
+| `hint` | `helpText` |
+| `label` con `${x}` | sin interpolación en labels: mostrá el valor con un `info_text` |
+| `relevant` | `conditionalDisplay` (campo o grupo, R3). `${x}='v'` → `equals`; `selected(${x},'v')` → `contains`; `${x}!=''` → `not-empty`; varias condiciones → `conditions[]` + `conditionsLogic` AND/OR. XPath con aritmética, `count()` o mezcla de and/or anidados → interponé un `conditional` que calcule el flag y condicioná contra él (R2/R5) |
+| `constraint` | `text`: `textConfig.pattern` (regex). Rangos numéricos o reglas cruzadas → `blockingRules` (§4.10, **solo cliente**). `constraint_message` → `message` |
+| `choice_filter` | `dataSource.dynamicFilter` (`dependsOn` + `field`) sobre un shared_resource. Con opciones estáticas filtradas hace falta un maestro (7.3) |
+| `default` | `today()`/`now()` → `defaultToNow: true`. Un default estático: no verificado — construilo una vez en la UI y leelo |
+| `readonly: yes` | en un `note`, nada. En un campo de captura no hay "solo lectura" genérico: heredado de una tarea (`isEditable: false`), calculado, o `systemManaged` (§0). Un `select` de solo lectura del XLS suele ser un error del XLS: preguntá |
+| `appearance` | `minimal`/`autocomplete`/`search` → `select`; `likert`/`horizontal` → `radio`; `multiline` → `textarea`; `new` → `cameraOnly` |
+| `settings.instance_name` | sin equivalente (si identifica el registro, es candidato a `auto_id` o PK) |
+| `settings.key` / `key_policy` (Smap) | PK lógica + prefill: `forms_set_form_pk` (R10/R11) |
+| `role::<rol>` (Smap, permisos por fila/campo) | solo hay control de acceso **por form** (`forms_set_form_role`, §4.9); el filtro por fila o por campo no tiene equivalente — avisar |
+
+### 7.3 `pulldata`, `search()` y referencias a otros formularios
+
+En ODK/Smap un form "lee" datos ajenos de dos formas: un **CSV adjunto** al form
+(`pulldata('lista','col','col_llave',${llave})`, `search('lista')`) o, en Smap, **otro
+formulario** del mismo servidor (fuentes `linked_s…`). **DynamoForms no tiene CSV
+adjuntos: toda fuente de consulta es un form + su shared_resource.** El patrón es
+siempre el mismo:
+
+```
+form FUENTE (maestro) ──trigger──▶ shared_resource (tabla espejo, columnas elegidas)
+                                         │
+             ┌───────────────────────────┼─────────────────────────────┐
+             ▼                           ▼                             ▼
+  select con dataSource        info_text con dynamicContent      conditional que lee
+  (= search / choice_filter)   (= pulldata + note)               ese info_text (= pulldata
+                                                                  usado en relevant)
+```
+
+**Pasos:**
+
+1. **Identificá la fuente** de cada `pulldata`/`search` (el primer argumento).
+   - ¿Es otro formulario que también se migra? Ese form se vuelve **maestro**: se
+     migra PRIMERO y lleva el kit completo (R10: PK, prefill, baja y reactivación).
+   - ¿Es un CSV estático (catálogo, padrón)? Se crea un form maestro con esas columnas,
+     se carga el CSV (en loop con `skip_notifications: true`, §0) y se le pone el kit.
+   - ¿Ya existe en Dynamo? `forms_list_shared_resources({ project_id })` y buscalo por
+     columnas, no solo por nombre.
+2. **Creá el shared_resource** (`forms_create_shared_resource`) con la columna llave
+   + todas las columnas que los `pulldata` leen.
+3. **Traducí los nombres de columna.** El nombre en Dynamo sale del **label** del
+   componente del maestro (R12), no del encabezado del CSV: `Documento_key` puede
+   llamarse `identificacion`. Usá los values de `column_mapping`. Para comprobar que las
+   llaves existen: `forms_check_shared_resource_values`.
+4. **Traducí cada consumidor:**
+
+| XLSForm | DynamoForms |
+|---|---|
+| `select_one L` + `appearance: search('lista')` | `select` con `dataSource: { type: "shared_resource", resourceId, valueField: <llave>, labelField: <columna legible> }` |
+| `choice_filter: col = ${otro}` | `dataSource.dynamicFilter: { dependsOn: "comp-otro", field: "<col>" }` |
+| `calculate = pulldata('lista','Nombre','llave',${sel})` + `note "Nombre: ${Nombre}"` | UN `info_text` visible con `dynamicContent`: `dataSources[{ sourceType: "shared_resource", resourceId, operation: "first", fields: ["nombre"], dynamicFilter: { dependsOn: "comp-sel", field: "llave" }, placeholder: "nombre" }]`, `template: "Nombre: {{nombre}}"`. Varios `pulldata` de la misma fila = varios `dataSources` en el mismo `info_text` |
+| `pulldata` usado en un `relevant` | `info_text` oculto (raw) + `conditional` que lo lee + `conditionalDisplay` contra el `conditional` (R5 caso 3, R8) |
+| `pulldata` que tiene que quedar **guardado** como dato | `info_text` **visible** con template solo `{{x}}`. Oculto no se persiste (R14); que el visible sí quede en `response_data` se infiere de R14 — confirmalo con `forms_list_form_responses` en el primer envío |
+| contar o traer el último registro de otro form | `info_text` con `operation: "count"` / `"last"` sobre su shared_resource (R9) |
+
+5. **No es `pulldata` aunque lo parezca:**
+   - Llevar datos de un form a otro en un **flujo** (la respuesta de A abre una tarea en
+     B ya precargada) → plantilla de tarea con `inheritance_mapping` (§4.2).
+   - **Modificar** registros de otro form cuando se guarda este → cascada (§4.12).
+   - Editar un registro existente buscándolo por llave → PK + prefill (R10).
+
+6. **Con muchos forms, primero el grafo.** Listá todas las fuentes que aparecen en
+   `pulldata`/`search`/`choice_filter` de todos los XLS, y migrá en orden: maestros
+   sin dependencias → maestros que dependen de otros → forms operativos. Una fuente
+   que no existe en Dynamo bloquea a todos sus consumidores.
+
+### 7.4 Decisiones que no se traducen solas
+
+- **Value de las opciones:** si se van a cargar datos históricos, usá el `name` del XLS
+  como `value` (es lo que guarda el legado) y el `label` como texto. Si el form nace
+  sin histórico, el value puede ser legible, pero decidilo una sola vez por proyecto.
+- **XLS inconsistente** (1 de 26 ítems obligatorio, un select en solo lectura, errores
+  de tipeo): no lo copies en silencio ni lo "arregles" en silencio. Listalo y que el
+  dueño decida; con muchos forms, fijá una **política** (ej. "todo ítem de inspección
+  es obligatorio") en vez de preguntar form por form.
+- **Metadatos** (`start`, `end`, `deviceid`): descartalos y decí que la plataforma ya
+  los registra.
+- **Verificá lo construido**, no solo el schema: un envío de prueba (o la vista
+  previa) con una llave real para ver que el lookup resuelve. Un `dynamicFilter.field`
+  mal escrito no da error: devuelve "Sin datos".

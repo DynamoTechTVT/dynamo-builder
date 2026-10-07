@@ -1,6 +1,6 @@
 ---
 name: forms-pdf-builder
-description: Use when designing or building a custom PDF for a DynamoForms (forms-dynamo) form — the "Plantillas PDF" tab of the form editor (generic layout or overlay over a base PDF), the overlay JSON ({version, overlays[]} with text/image overlays, value sources, repeater offsets), preparing a branded base PDF (client letterhead, palette, static labels), and wiring it to an email notification with include_pdf/pdf_template_id. Covers what is UI-only (there is no MCP tool to create or edit PDF templates), the verified overlay JSON shape and editor properties, the coordinate system, how repeaters and fixed "slot" groups map to a fixed-position PDF, and the playbook to reproduce a client's paper format. For a zero-context agent that must deliver a client-branded PDF of a form response.
+description: Use when designing or building a custom PDF for a DynamoForms (forms-dynamo) form — the "Plantillas PDF" tab of the form editor (generic layout or overlay over a base PDF), the overlay JSON ({version, overlays[]} with text/image overlays, value sources, repeater offsets), preparing a branded base PDF (client letterhead, palette, static labels), and wiring it to an email notification with include_pdf/pdf_template_id. Covers the MCP tools that now manage templates (forms_list/create/update_pdf_template, forms_begin/finish_pdf_template_upload for the base PDF, forms_update_custom_notification for pdf_template_id/subject/body), what is still UI-only (creating a notification, include_pdf, Preview), the verified overlay JSON shape and editor properties, the coordinate system, how repeaters and fixed "slot" groups map to a fixed-position PDF, and the playbook to reproduce a client's paper format. For a zero-context agent that must deliver a client-branded PDF of a form response.
 ---
 
 # forms-pdf-builder — PDF personalizado de un formulario de DynamoForms
@@ -9,7 +9,7 @@ Playbook **general y para cualquier cliente**, pensado para un agente que no con
 
 Complementa a `forms-builder` §4.4 (notificaciones) y §4.5 (PDF). **No** cubre el diseño del formulario en sí ni los tableros (`analytics-builder`).
 
-> **Regla de oro:** lo que no esté marcado `[verificado]` en esta skill se construye **una vez en la UI** y se lee (JSON del editor o el PDF de "Preview"). Nunca se inventa un shape ni una propiedad. Las plantillas PDF **no tienen tool MCP**: todo lo que diga "escribir" en este documento es pegar JSON o hacer clic en la UI.
+> **Regla de oro:** lo que no esté marcado `[verificado]` en esta skill se construye **una vez en la UI** y se lee (JSON del editor o el PDF de "Preview"). Nunca se inventa un shape ni una propiedad. Desde forms-mcp 1.41.1 (verificado en el schema de las tools el 2026-10-07) las plantillas PDF **sí se gestionan por MCP**; la UI sigue sirviendo para el editor visual y el Preview.
 
 ---
 
@@ -17,15 +17,26 @@ Complementa a `forms-builder` §4.4 (notificaciones) y §4.5 (PDF). **No** cubre
 
 | Qué | Dónde | Estado |
 |---|---|---|
-| Crear, editar, borrar y marcar default una plantilla PDF | UI: *Gestión de Formularios → (form) → Editar → pestaña **Plantillas PDF*** | **UI-only**, sin tool MCP `[verificado 2026-09-18]` |
-| Editar overlays | UI: modal de la plantilla → **Abrir editor visual** o **Ver / editar JSON manualmente** | UI-only; el JSON se puede pegar entero |
+| Listar plantillas (con cuántas notificaciones usan cada una) | `forms_list_pdf_templates({ form_id, include_inactive? })` | MCP ✅ |
+| Crear una plantilla | `forms_create_pdf_template({ form_id, name, template_type: "generic"\|"overlay", overlay_config?, field_visibility?, pdf_storage_path?, is_default? })`. `overlay` **exige** `pdf_storage_path`; `generic` lo prohíbe | MCP ✅ `[verificado en el schema, 2026-10-07]` |
+| Subir el PDF base | `forms_begin_pdf_template_upload({ form_id, size_bytes, name })` → PUT del archivo al `upload_url` (headers `x-ms-blob-type: BlockBlob`, `Content-Type: application/pdf`) → `forms_finish_pdf_template_upload({ template_id, storage_path, expected_size_bytes })`. Sin `template_id` **crea** la plantilla overlay (queda inactiva hasta el finish); con `template_id` **reemplaza** el PDF de una existente | MCP ✅. El SAS es una credencial: no lo repitas. Requiere salida a `*.blob.core.windows.net` |
+| Editar overlays, visibilidad, nombre, activo, default | `forms_update_pdf_template({ template_id, patch })` — PATCH; `template_type` no es editable | MCP ✅. Sin delete físico: baja = `is_active:false` |
+| Editor visual y JSON manual | UI: modal de la plantilla → **Abrir editor visual** o **Ver / editar JSON manualmente** | UI; útil para ubicar coordenadas a ojo |
 | Previsualizar | Botón **Preview**: descarga un PDF con **datos ficticios** ("Texto de ejemplo", "Opción seleccionada") | UI-only |
-| Persistir | Los cambios quedan **en memoria** hasta **Guardar** en la barra superior del formulario (modo edición) | ⚠️ Si no se guarda, se pierden |
-| Adjuntar el PDF a un correo | Notificación con `include_pdf` + `pdf_template_id` | **Crear** una notificación es UI-only (`forms-builder` §4.4). `forms_list_custom_notifications` muestra qué plantilla usa cada una |
+| Persistir (solo en la UI) | Los cambios hechos en la UI quedan **en memoria** hasta **Guardar** en la barra superior del formulario (modo edición). Las tools MCP escriben directo | ⚠️ En la UI, si no se guarda, se pierden |
+| Asignar la plantilla a un correo | `forms_update_custom_notification({ notification_id, pdf_template_id })` (también `pdf_filename_template`, `subject`, `body_content`) | MCP ✅. **Crear** la notificación y prender `include_pdf` sigue siendo UI-only (`forms-builder` §4.4) |
 | Diagnóstico de generación | `forms_list_notifications({ project_id, include_logs: true })` → `pdf_generation_status`, `pdf_error_detail` | MCP ✅ |
-| Clonar | `forms_copy_form` copia las filas de plantilla pero **no** el PDF base en Storage (`pdf_storage_copies`) | Ver `forms-builder` §4.5 |
+| Clonar | `forms_copy_form` copia las filas de plantilla pero **no** el PDF base en Storage (`pdf_storage_copies`) | Repará subiendo el base con `forms_begin_pdf_template_upload` + el `template_id` de la copia |
 
-Cargar las tools de apoyo: `ToolSearch({query: "forms_", max_results: 40})` y confirmar el ambiente con `dynamo_session_status({})` antes de tocar nada.
+El `overlay_config` que aceptan las tools es `{ version: 1, overlays[] }` (máx 200) con
+tres tipos: `text`, `image` y `shape` (`circle`/`cross`/`rect`/`check`, útil para marcar
+casillas del formato del cliente). Cada overlay acepta `condition` opcional
+(`equals`/`not_equals`/`contains`/`truthy`, combinables con `and`/`or`) y fuentes de
+valor `literal`, `field`, `attachment`, `location` (`latlng`/`link`/`address`),
+`submitter` (`name`/`email`) y `submitted_at` (`es`/`iso`). `[verificado en el schema de
+la tool, 2026-10-07; el render de shape/condition no se probó aún con un PDF real]`
+
+Cargar las tools: `ToolSearch({query: "forms_", max_results: 80})` y confirmar el ambiente con `dynamo_session_status({})` antes de tocar nada.
 
 El PDF se genera **bajo demanda al enviar una notificación**. No hay tool para generarlo aparte.
 
@@ -165,9 +176,9 @@ Mientras no salga #3982:
    - `repeaterMax` según las filas;
    - `conditional` ocultos de numeración;
    - `info_text` visibles para labels.
-6. En la UI: *Plantillas PDF → Nueva plantilla → Overlay* → nombre → sube el base.
-7. Pega el JSON en *Ver / editar JSON manualmente* → **Aplicar** → **Guardar** del formulario.
-8. Crea (UI) o reutiliza una notificación con *Adjunta PDF* y esa plantilla; `forms_list_custom_notifications` muestra `include_pdf` y `pdf_template_id`.
+6. Subí el base por MCP: `forms_begin_pdf_template_upload` (sin `template_id`, con `name`) → PUT → `forms_finish_pdf_template_upload`. Alternativa UI: *Plantillas PDF → Nueva plantilla → Overlay* → nombre → sube el base.
+7. Cargá el JSON con `forms_update_pdf_template({ template_id, patch: { overlay_config } })` y releé con `forms_list_pdf_templates`. Alternativa UI: *Ver / editar JSON manualmente* → **Aplicar** → **Guardar** del formulario.
+8. Reutilizá una notificación con *Adjunta PDF* y asignale la plantilla con `forms_update_custom_notification({ notification_id, pdf_template_id })`; si no existe ninguna con `include_pdf`, crearla es UI-only. `forms_list_custom_notifications` muestra `include_pdf` y `pdf_template_id`.
 9. Envía una **respuesta real** con valores extremos (máximo de filas, textos al límite, filas mixtas) y revisa el PDF adjunto.
    - Si no llega: `forms_list_notifications({ project_id, include_logs: true })` → `pdf_generation_status`.
 10. Reporta por DynamoSupport (skill `bugs-agent`) lo que el motor no hace. No lo tapes con contornos silenciosos.
@@ -183,4 +194,4 @@ Mientras no salga #3982:
 - **Dejar `textarea` sin `maxLength` acorde a la caja:** el texto termina encima de la sección siguiente. Ojo: en una prueba se guardó un texto de ~2.600 caracteres en un campo con `maxLength: 150`. Verifica que el límite se cumpla.
 - **Asumir que un select imprime su label:** hoy imprime el value (§2.3).
 - **Usar la genérica para "cumplir" un formato de cliente:** A4, un campo por renglón, sin tablas.
-- **Buscar una tool MCP para plantillas PDF o para crear notificaciones:** no existen.
+- **Dar por UI-only lo que ya tiene tool:** plantillas y PDF base se gestionan por MCP desde forms 1.41.1. Lo único que sigue sin tool es crear una notificación (y su `include_pdf`) y el Preview.

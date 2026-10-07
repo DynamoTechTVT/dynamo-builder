@@ -1,6 +1,6 @@
 ---
 name: forms-legacy-migration
-description: Use when migrating a legacy project (KontrolID/Smap, or other systems) into DynamoForms via forms-dynamo's scripts/legacy-migration/ pipeline — extract legacy form definition and data, transform to the Dynamo schema, load into QA/sandbox via the M2M API, verify KID↔destination parity, promote a project QA→PROD (forms, shared_resources, responses, blobs), backfill attachments (photos, signatures, evidence), and wipe/roll back a failed run. Covers 20+ scripts, config contract (fieldMapping, repeaterGroups, dedupeLatestPerGroup, generateOrdinal, derivedFields, legacyStatus), three response matchers (business key, client_local_id, promote lineage), when `--via-promote` is mandatory, and gotchas from production (14.351 emails from a load without p_skip_notifications, 5.000-row silent truncation, stale state files, obsolete destinationFormId). Cross-client playbook for a zero-context agent.
+description: Use when migrating a legacy project (KontrolID/Smap, XLSForm .xlsx files, or other systems) into DynamoForms via forms-dynamo's scripts/legacy-migration/ pipeline — extract legacy form definition and data, transform to the Dynamo schema, load into QA/sandbox via the M2M API, verify KID↔destination parity, promote a project QA→PROD (forms, shared_resources, responses, blobs), backfill attachments (photos, signatures, evidence), and wipe/roll back a failed run. Covers 20+ scripts, config contract (fieldMapping, repeaterGroups, dedupeLatestPerGroup, generateOrdinal, derivedFields, legacyStatus), three response matchers (business key, client_local_id, promote lineage), when `--via-promote` is mandatory, and gotchas from production (14.351 emails from a load without p_skip_notifications, 5.000-row silent truncation, stale state files, obsolete destinationFormId). Cross-client playbook for a zero-context agent.
 ---
 
 # forms-legacy-migration — clonar un proyecto COMPLETO desde un sistema legado a DynamoForms
@@ -539,6 +539,36 @@ Si el form destino **ya existe** en Dynamo (caso frecuente: el cliente ya lo tie
 armado), se salta esto y se corre `fetch-source-schemas.mjs` para cachear su
 schema real — que es lo que `transform.mjs` usa para validar los selects.
 
+**Lo que cada aviso pide resolver** (`relevant`, `calculate`/`pulldata`, `constraint`,
+selects `linkedSource`, `choice_filter`) tiene su traducción en `forms-builder` §7 —
+en particular §7.3 para `pulldata`/`search()` → shared_resource. Ojo con un comentario
+viejo del parser (`lib/xform-parser.mjs`): dice que `conditionalDisplay` "solo soporta
+equals/not-equals contra UN campo". **Ya no es así:** hoy acepta varias condiciones con
+AND/OR y 10 operadores (`forms-builder` §3.9), así que buena parte de los `relevant`
+simples se pueden traducir; el parser simplemente todavía no lo hace.
+
+**Si el cliente entrega XLSForms (`.xlsx`) en vez de acceso a KID** — hoy no hay
+entrada XLSX en el pipeline: `extract-schema.mjs` solo baja el XForm XML por la API de
+KID. Dos salidas, en este orden:
+
+1. Si los forms viven en KID, usá la API (es la misma definición, ya compilada).
+2. Si solo existe el `.xlsx`: compilarlo a XForm XML con `xls2xform` (paquete `pyxform`)
+   y pasarle ese XML a `parseXForm`/`buildSchemaDraft` de `lib/xform-parser.mjs`.
+   **No verificado todavía** — las columnas propias de Smap (`role::`, `pdfmap…`,
+   `key_policy`) pueden hacer fallar o advertir a `pyxform`; probalo con 2–3 XLS antes
+   de prometer un lote.
+3. Para un form suelto, a mano siguiendo `forms-builder` §7 (es lo que se hizo el
+   2026-10-07 con un XLSForm de inspección de vehículos: ~60 componentes, un lookup
+   `pulldata` resuelto contra un maestro de empleados existente).
+
+**Con muchos forms (decenas o cientos):** antes de convertir, sacá un inventario de
+todos los XLS — tipos usados, cantidad de `relevant`/`calculate`/`pulldata`/repeats y,
+sobre todo, **el grafo de fuentes externas** (`pulldata`/`search`/`choice_filter`). Ese
+grafo decide el orden: maestros primero (con su kit R10), consumidores después. Los
+forms sin referencias externas ni lógica salen casi solos; el resto pide revisión de
+avisos. Fijá una vez por cliente la política de limpieza del XLS (obligatorios,
+solo-lectura, typos) y la tabla fuente externa → shared_resource.
+
 Con el borrador revisado, el form destino se construye con la skill
 **`forms-builder`** (tools MCP `forms_*`), no con este pipeline. `clone-project.mjs`
 solo sirve para **replicar un form que ya existe en Dynamo** con el mismo schema
@@ -593,6 +623,11 @@ Por qué importa: un proyecto clonado sin `roles`/`user_roles` **no puede produc
 ni reclamar tareas de pool** — la RLS de `tasks` exige que el reclamante tenga
 fila en `user_roles` para el `assigned_role_id` de la tarea, y ese campo solo se
 puebla si la plantilla trae `assignee_role_id` o un componente `role`.
+
+Para ajustes puntuales (sin plan) hoy también hay tools MCP: `forms_create_project_role`,
+`forms_set_user_role`, `forms_set_form_role` (rol exigido por un form) y
+`forms_create_task_template` — ver `forms-builder` §4.2 y §4.9. El script sigue siendo
+el camino para un proyecto entero porque es declarativo e idempotente.
 
 Gotcha: el trigger `insert_user_roles_for_proyect_admin` asigna **automáticamente**
 todo rol nuevo a TODOS los project-admins del proyecto. El plan explícito de
