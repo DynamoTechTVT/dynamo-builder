@@ -1,272 +1,284 @@
 ---
 name: forms-legacy-migration
-description: Use when migrating a legacy project (KontrolID/Smap, XLSForm .xlsx files, or other systems) into DynamoForms via forms-dynamo's scripts/legacy-migration/ pipeline — extract legacy form definition and data, transform to the Dynamo schema, load into QA/sandbox via the M2M API, verify KID↔destination parity, promote a project QA→PROD (forms, shared_resources, responses, blobs), backfill attachments (photos, signatures, evidence), and wipe/roll back a failed run. Covers 20+ scripts, config contract (fieldMapping, repeaterGroups, dedupeLatestPerGroup, generateOrdinal, derivedFields, legacyStatus), three response matchers (business key, client_local_id, promote lineage), when `--via-promote` is mandatory, and gotchas from production (14.351 emails from a load without p_skip_notifications, 5.000-row silent truncation, stale state files, obsolete destinationFormId). Cross-client playbook for a zero-context agent.
+description: Use when moving DATA (records, attachments, inactive flags) from KontrolID/Smap, or another legacy system, into an existing DynamoForms project via forms-dynamo's scripts/legacy-migration/ pipeline — extract, transform with fieldMapping, load via the M2M API, deactivate legacy-inactive rows, verify parity, promote QA→PROD, backfill photos/signatures, wipe/roll back. Covers the KontrolID API contract (no pagination, truncation guard), the config keys, the --confirm-prod-write guard (exit 3), client_local_id idempotency, PK side effects (P0007), and production gotchas (emails from loads without p_skip_notifications, 5,000-row truncation). NOT for translating a form DEFINITION (XForm/XLSForm to schema): use xlsform-translator; building the destination form: use forms-builder.
 ---
 
-# forms-legacy-migration — clonar un proyecto COMPLETO desde un sistema legado a DynamoForms
+# forms-legacy-migration — extraer datos de KontrolID/Smap y cargarlos en DynamoForms
 
-Playbook GENERAL, cross-cliente, para que un agente **sin ningún contexto previo**
-del repo `forms-dynamo` migre un proyecto entero desde un sistema legado
-(KontrolID/"KID" es el caso implementado; el pipeline está diseñado para el
-próximo legado) hacia DynamoForms: estructura de los forms, datos históricos,
-adjuntos binarios, roles y plantillas de tarea — y después promueva ese proyecto
-a producción con paridad verificada.
+Playbook cross-cliente para que un agente **sin contexto previo** del repo `forms-dynamo` mueva
+**datos** (registros, adjuntos, bajas) desde un sistema legado (KontrolID/"KID" = Smap Server es el
+caso implementado) hacia formularios de DynamoForms que **ya existen**, y después promueva el
+proyecto a producción con paridad verificada.
 
-Todo el código vive en **`scripts/legacy-migration/`** de `forms-dynamo`. Este
-documento describe **cómo usar ese pipeline**, no lo reimplementa. La doctrina
-específica del repo (y el detalle histórico de cada caso) vive en
-`.claude/skills/legacy-migration/SKILL.md` del propio repo y en
-`docs/plans/*.md`; los casos concretos de cliente viven en sus configs y planes,
-**nunca acá**.
+Todo el código vive en **`scripts/legacy-migration/`** de `forms-dynamo`. Esta skill describe **cómo
+usarlo**, no lo reimplementa. Los casos concretos de cliente viven en sus configs y en Contextos,
+**nunca acá** (§15).
 
-**Regla de oro si algo no calza:** cada script de este pipeline tiene un
-comentario de cabecera largo que documenta **por qué** hace lo que hace, con el
-bug real que lo motivó. Cuando una decisión no esté clara, **leé la cabecera del
-script antes de inventar un flag o un atajo**. Los "atajos obvios" de este
-dominio ya se probaron y casi todos producen el mismo modo de falla: un **no-op
-silencioso que se ve como éxito**.
+**Regla de oro:** cada script tiene una cabecera larga que explica *por qué* hace lo que hace, con el
+bug real que lo motivó. Si algo no calza, leé la cabecera antes de inventar un flag o un atajo. Los
+"atajos obvios" de este dominio casi siempre terminan igual: un **no-op silencioso que se ve como éxito**.
+
+**Convención de citas:** las rutas de código son relativas a `scripts/legacy-migration/`. Todo lo que
+esta skill afirma está verificado contra `forms-dynamo` `origin/main` (`origin/qa` no difiere en esa
+carpeta). Lo que solo existe sin commitear en una máquina está aparte, en §4.3.
 
 ---
 
-## 0. Inventario de scripts (`scripts/legacy-migration/`)
+## 0. Frontera — qué es de esta skill y qué no
 
-### 0.1 El pipeline base — cadena canónica
+| Tema | Skill dueña |
+|---|---|
+| Mover **datos**: extraer del legado, `fieldMapping`, cargar, bajas, paridad, promoción, adjuntos, wipe | **esta** (`forms-legacy-migration`) |
+| Traducir la **definición** de un formulario (XForm/XLSForm/pyxform → schema de Dynamo): `extract-schema.mjs`, `lib/xform-parser.mjs`, `relevant`/`calculate`/`constraint`/`pulldata`, inventario de muchos XLS | **`xlsform-translator`** |
+| **Construir** el form destino (tools MCP `forms_*`, tipos de campo, PK, modos, recursos compartidos) | **`forms-builder`** |
 
-`run.mjs` es el orquestador: encadena las 6 etapas en orden y **para si alguna
-falla**. Cada etapa corre también standalone (útil para reintentar una sola, o
-para pausar en el paso manual).
+**Precondición de todo lo que sigue:** el form destino **existe** y tiene configurados `pk_field_id`,
+`form_mode`/`form_mode_config` y `has_analytics`. Esta skill carga datos en forms ya armados; no los
+diseña. Si el form no existe: la estructura se traduce con `xlsform-translator` y se construye con
+`forms-builder`, y recién después se vuelve acá.
+
+`extract-schema.mjs` es un paso del pipeline que **produce el insumo** de `xlsform-translator` (borrador
+de schema + warnings en `schema-drafts/`). Cómo usarlo, sus límites y qué hacer con cada aviso: en esa
+skill. Una sola conexión con esta: la contraprueba `diffDraftVsBronze` (catálogo diseñado vs usado en el
+bronze) es el detector de un `mapValues` incompleto (§6).
+
+---
+
+## 1. Autorización y escalera de escritura
+
+- **Toda escritura contra PROD requiere autorización explícita de Daniel**, ítem por ítem. Un plan
+  aprobado para QA no autoriza PROD. QA/sandbox **siempre primero**, con paridad verificada.
+- **Guard de código `--confirm-prod-write <projectId>`** (`lib/prod-write-guard.mjs`): todo script que
+  escribe sale con **exit 3** si el destino parece PROD y no se le pasa `--confirm-prod-write
+  <destination.projectId>` (el valor debe ser **idéntico** al del config). Se considera "no-PROD" solo si
+  `destination.environment ∈ {qa, dev, development}` **y** `functionAppBaseUrl` no contiene `prod`;
+  cualquier otro caso cuenta como PROD. `--dry-run` no se bloquea. Lo usan 11 scripts: las etapas que
+  escriben (`clone-project`, `wipe`, `load`, `deactivate-legacy-inactive`, `patch-fields`),
+  `widen-maxlength`, `set-repeater-max`, `clone-project-roles` y los 3 backfills. `run.mjs` lo reenvía.
+  Los scripts de **promoción** (`promote-*`, `migrate-*`, `fix-*`) **no** lo tienen: usan su propio
+  `--confirm`, así que esa autorización humana es la única barrera.
+- **Nada de `psql`/INSERT directo.** Todo escribe por la API real (`/api/rpc/{name}` y `/api/data` de
+  `func-forms-dynamo-<env>`), autenticado M2M. Si una operación no tiene camino de API, la excepción se
+  documenta en el plan: **nunca hay fallback silencioso a SQL**.
+- **Escalera no negociable:** `--dry-run` completo → **1 fila real verificada a mano** → lote chico
+  (`--limit 20`) verificado → corrida completa.
+- **Borrados** (`forms_admin_delete_form`, `delete_shared_resource`) sobre un proyecto con datos de
+  cliente son irreversibles: autorización nombrada y lista de ids **congelada** en el script (no releída
+  en vivo, para que un drift posterior no amplíe el alcance).
+- Agentes no marcan `done`: el techo es `to_be_human_reviewed`.
+
+---
+
+## 2. Contrato de la API de KontrolID/Smap
+
+KID es una marca blanca de **Smap Server** (familia ODK/OpenRosa).
+
+### 2.1 Lo que usa el pipeline
+
+| Uso | Request | Dónde |
+|---|---|---|
+| Datos de un form | `GET https://api.kontrolid.com/api/v1/data/<ident>?limit=<limitValue>` → array JSON de filas planas (si no es array, error) | `lib/legacy-http-client.mjs` |
+| Subtabla de un repetidor | `GET …/api/v1/data/<ident>?form=<subform>&merge_select_multiple=yes&limit=N` (el query va **dentro** de `endpoint.path`); filas hijas con `prikey` + `parkey` → padre | `extract.mjs`, `transform.mjs` |
+| Definición del form (insumo de `xlsform-translator`) | `GET https://api.kontrolid.com/formXML?key=<ident>` | `extract-schema.mjs` |
+| Binario de un adjunto | `GET <url que viene en la columna de la fila>` con la misma credencial | `lib/backfill-attachment.mjs` |
+
+- **Auth:** Basic. Usuario y clave salen de Key Vault `kv-fabric-dynamo-sp`, secrets
+  `kid-api-username[-<cli>]` / `kid-api-password[-<cli>]`, con `azureConfigDir ~/.azure-sponsor`. El
+  config solo referencia `{vault, name, azureConfigDir}`; nunca el valor. `auth.type` distinto de `basic`
+  lanza error.
+- **Identificadores:** `s<project_id>_<survey_id>`. El endpoint de datos acepta también el id numérico
+  del survey.
+- **Columnas de sistema** (no son de negocio): `prikey`, `parkey` (hijos), `Hora de Subida` (default de
+  `eventTimestampField`, `YYYY-MM-DD HH:MM:SS+00`), `uuid`, `Key`, `User`, `Versión`, `_thread`, …
+- **Multi-select:** con `merge_select_multiple=yes` llega como un string separado por espacio →
+  `splitToArray` (o `firstToken` si el destino es select único).
+- **Valores:** a veces llega el `name` y a veces el `label` de la opción, **según la columna** (§13.8).
+- **Ediciones como filas nuevas** (columnas `c*`/`a*`, `actualizar`) → `dedupeLatestPerGroup` (§5.4).
+
+### 2.2 Paginación: no existe, y el extract no avisa si trunca
+
+- `offset`/`skip`/`page` se **ignoran** (devuelven las mismas primeras N filas). El único control es
+  `limit`; los configs piden `limit=100000` en una sola llamada.
+- **No hay guarda de truncamiento.** Si un endpoint tiene ≥ `limitValue` filas, `extract.mjs` guarda
+  exactamente `limitValue` y sigue sin avisar. **Regla manual:** después de extraer, comparar cada
+  conteo con `limitValue`; si `rows.length === limitValue`, **está truncado**, parar y subir el límite
+  (§14).
+- Sin `source.pagination` el cliente **no manda `limit`** y KID aplica su default (no medido cuánto).
+- Los **query params desconocidos se ignoran sin avisar** (un `?metadata=true` devolvió el dataset
+  completo). Un typo en `endpoint.path` no falla: devuelve otra cosa. Contrastar siempre el conteo.
+- **Sin reintentos ni timeout:** una sola `fetch` por endpoint; un corte a mitad tira el extract entero.
+- **`formXML` devuelve solo la versión vigente:** el bronze puede traer columnas de versiones viejas.
+- **El bronze es una foto del momento:** `prikey` **no es estable** entre extracts. Cualquier recálculo
+  de `client_local_id` debe usar el mismo bronze cacheado que alimentó la carga.
+
+### 2.3 Alcance de la credencial
+
+Es la de la **organización socia**, no del cliente: ve unos 46 forms de unos 6 proyectos de clientes
+distintos. Tratarla como credencial amplia (nunca loguearla ni copiarla). Un cliente fuera de esa
+organización necesita la suya.
+
+### 2.4 Superficie que existe y el pipeline no usa
+
+`/api/v1/admin/projects`, `/api/v1/admin/surveys/<project_id>` (con `loadedFromXLS`, `version`),
+`/api/v1/data` sin id (catálogo de forms visibles), `/formList` (versión + hash), `/xformsManifest?key=`
+y `/resource/linked_<ident>.csv/...` (contenido vivo de lookups `pulldata`). `/api/v2/*` da 401 con esta
+credencial; `/surveyKPI/*` (incluido el export a XLS) exige sesión web.
+
+### 2.5 No verificable leyendo código
+
+Rate limits, timeouts, tamaño máximo de respuesta, si `limit > 100000` funciona, el `limit` por defecto,
+si las URLs de adjuntos vencen, qué regla decide name vs label por columna, y si `prikey` es monótono
+con la fecha (en un endpoint real se midió que **no**). Verificar en vivo, no asumir.
+
+---
+
+## 3. Discovery de datos — antes de tocar nada
+
+1. **¿Qué credencial de lectura hay contra el legado?** Auth, **paginación real (en vivo)**, rate limits.
+2. **¿Qué endpoint/tabla del legado corresponde a qué form de Dynamo?** Si no es autoexplicativo, se
+   resuelve con quien conoce el negocio.
+3. **¿El proyecto destino existe?** Crear proyecto + invitar la identidad M2M como `project_admin` es un
+   **paso humano** (§7.1).
+4. **¿Qué forms destino ya existen y cuáles faltan?** Los que faltan se construyen fuera de esta skill
+   (§0). Con el form existente, `destinationFormId` se setea en el config a mano o con `clone-project`
+   (§4.1, solo para clonar un form que ya existe en Dynamo).
+5. **¿Cuál es la clave primaria del legado por form** (`primaryKeyField`, típicamente `prikey`) **y el
+   timestamp del evento** (`eventTimestampField`)?
+6. **¿El legado modela ediciones como filas nuevas?** → `dedupeLatestPerGroup`.
+7. **¿Hay grupos repetidores?** ¿Sub-endpoint normalizado o columnas fijas paralelas? (§5.5)
+8. **¿Hay una columna de baja en el origen?** → `legacyStatus` (§5.9).
+9. **¿Hay adjuntos binarios?** → workstream aparte (§11).
+10. **¿El destino tiene campos calculados por el navegador** (`calculation`, un `pk_field_id` que es
+    `info_text` con `dynamicContent`)? → `derivedFields`; si no, la PK de TODOS los registros entra NULL
+    en silencio (§8.4).
+11. **¿El form destino ya tiene respuestas nativas y un `pk_field_id`?** Cargar encima es destructivo
+    (§8.3). Medir el cruce de PKs antes.
+12. **¿Cuántas filas tiene cada endpoint?** Si alguna se acerca a `limitValue` o a 5.000, aplican §2.2 y
+    §12.1.
+
+---
+
+## 4. Inventario verificado de scripts
+
+Leyenda: **G** = tiene guard `--confirm-prod-write` (§1). **Plantilla** = ids/columnas de un cliente
+puestos en el código: se copia y se edita, no es genérico. **Escribe** = modifica el destino.
+
+### 4.1 Etapas del pipeline de datos
+
+`run.mjs` orquesta `fetch-schemas, clone-project, extract, transform, wipe, load` (esas 6; `all` = las 6
+en ese orden) y **para si una etapa sale ≠ 0**. Cada etapa corre también standalone.
 
 ```
 node run.mjs --config configs/<cliente>-<legado>.<env>.json --stage all
-node run.mjs --config configs/<cliente>-<legado>.<env>.json --stage extract,transform
+node run.mjs --config configs/<c>.<env>.json --stage extract,transform --only slug1,slug2
+node run.mjs --config configs/<c>.<env>.json --stage wipe,load --dry-run
 ```
 
-Stages válidos de `run.mjs`: `fetch-schemas, clone-project, extract, transform,
-wipe, load, all` (esas **6** son toda la cadena de `run.mjs`; `all` = las 6 en
-ese orden).
+**Reenvío de flags (`lib/stage-flags.mjs`, `run.mjs`):** `run.mjs` reenvía `--only`, `--dry-run` y
+`--confirm-prod-write` **solo a las etapas que los declaran** y avisa en el log cuáles omite.
+`--only` filtra `extract, transform, wipe, load`; `--dry-run` aplica a `clone-project, wipe, load` (las
+demás no escriben en el destino y corren igual); `--confirm-prod-write` llega a `clone-project, wipe,
+load`. **Ojo:** con `--only`, `fetch-schemas` y `clone-project` corren **completos**.
 
-⚠️ **`run.mjs --only` y `run.mjs --dry-run` están ROTOS — verificado en el
-código, no teórico.** `run.mjs` reenvía los dos flags a **todas** las etapas,
-pero cada etapa usa `node:util parseArgs` en modo **strict**, y no todas los
-declaran:
+| Script | Qué hace (código real) | Flags reales | Escribe | G |
+|---|---|---|---|---|
+| `fetch-source-schemas.mjs` | Lee por `bi_reader` (pg directo) `id,title,description,schema,pk_field_id,form_mode,form_mode_config,current_version,status,folder_id,is_public` de `forms WHERE id = form.sourceFormId` → `runs/<runKey>/schemas/<slug>.json`. Es lo que `transform` usa para validar selects. | `--config` | no | — |
+| `clone-project.mjs` | Crea cada form del config con `forms_admin_create_form` usando el schema cacheado; escribe `destinationFormId` y `destination.projectId` de vuelta en el config. **Copia solo** `title, description, schema, is_public` + `status` (`form.cloneStatus`), `folder_id:null`. | `--config` `--target-project-id` `--dry-run` `--confirm-prod-write` | sí | sí |
+| `extract.mjs` | `GET {source.baseUrl}/{endpoint.path}?limit=N` por cada `form.endpoints[]` + cada `repeaterGroups[].endpoint` en modo `endpoint` → `bronze/<path sanitizado>.json`. Respeta `paused`. **No detecta truncamiento** (§2.2). | `--config` `--only` | no | — |
+| `transform.mjs` | Bronze → silver: dedupe → excludeWhen → fieldMapping (+ overrides por endpoint) → generateOrdinal → derivedFields → repetidores. Valida `select` con `options` estáticas. | `--config` `--only` | no | — |
+| `widen-maxlength.mjs` | Mide el largo máximo real por componente en el silver y sube `maxLength` (escalera 20…20000) con `forms_admin_update_form`. Evita el rechazo `FIELD_MAX_LENGTH_EXCEEDED` (P0005). | `--config` `--only` `--apply` `--confirm-prod-write` | con `--apply` | sí |
+| `set-repeater-max.mjs` | Sube `repeaterMax` de un grupo del form destino. | `--config` `--form` `--group` `--max` `--apply` `--confirm-prod-write` | con `--apply` | sí |
+| `wipe.mjs` | Lista `form_responses` activas con `submitted_offline=true` (OR `_bulk_upload_source` si `wipeAlsoBulkUpload`) y las desactiva con **una** llamada a `forms_admin_deactivate_responses`. Archiva `state/<slug>.json`. **Ver §12.1: no sirve con ≥5.000 filas.** | `--config` `--only` `--reason` `--dry-run` `--confirm-prod-write` | sí | sí |
+| `load.mjs` | `submit_offline_form_response_with_outcome` por registro, con `p_skip_notifications:true` y `p_reactivate_if_inactive:true`; state por `endpoint:legacyKey` (estados `created/reactivated/noop/ok/error`), guardado cada 100. | `--config` `--only` `--dry-run` `--reset-state` `--confirm-prod-write` | sí | sí |
+| `deactivate-legacy-inactive.mjs` | Lee `legacyStatus.sourceField` del **bronze crudo** y el state de load; desactiva por lotes. | `--config` `--only` `--reason` `--chunk-size` (500) `--dry-run` `--confirm-prod-write` | sí | sí |
+| `patch-fields.mjs` | Re-envía solo `--fields` desde el silver vía `patch_offline_response_data`. Tiene **su propio** state (§12.3). | `--config` `--only` `--fields` (obligatorio) `--client-local-ids` `--dry-run` `--confirm-prod-write` | sí | sí |
+| `verify-parity.mjs` | KID fresco vs destino por `bi_reader`: conteo + muestra campo a campo con el motor real (`lib/parity-compare.mjs`). Reporte a `runs/<runKey>/parity/`. | `--config` `--only` `--sample` (25) | no | — |
 
-| Etapa | acepta `--only` | acepta `--dry-run` |
+### 4.2 Roles, promoción, adjuntos y reparaciones
+
+| Script | Qué hace | Flags reales | Notas |
+|---|---|---|---|
+| `clone-project-roles.mjs` | Roles, `user_roles` y `task_templates` desde un `--plan` JSON por `/api/data` `mutate`. Crea lo que falta **y actualiza** las plantillas existentes por título. | `--config` `--plan` `--dry-run` `--confirm-prod-write` | G |
+| `promote-esm-qa-to-prod.mjs` | `delete` / `create` (posicional). Ids a borrar congelados; crea forms y recursos por tiers desde `runs/esm-promote-to-prod/qa-forms-source.json`; `state.json`. | `delete\|create` `--dry-run` `--confirm` | Plantilla, **sin G** |
+| `migrate-esm-responses-qa-to-prod.mjs` | Copia respuestas activas QA→PROD con `selectAllPaged`; `client_local_id = uuidv5("<prodFormId>:<qaResponseId>", NS)`; `data-state/<qaFormId>.json`. | `--dry-run` `--confirm` | Plantilla, **sin G** |
+| `migrate-esm-blobs-qa-to-prod.mjs` | Detecta URLs de blob de QA en `response_data` por forma del valor, las copia a PROD y parchea. `blob-state.json`. | `--dry-run` `--confirm` | Plantilla, **sin G** |
+| `backfill-photos.mjs` | Foto de un maestro de personas. Matcher A; con `--via-promote` cruza A con C y aborta si no coinciden. | `--config` `--dry-run` `--limit` `--include-inactive` `--via-promote` `--promote-run` `--confirm-prod-write` | Plantilla, G |
+| `backfill-firma-profesores.mjs` | Firma (`purpose:'signature'`). Matcher B, o C con `--via-promote`. | ídem | Plantilla, G. **Bug de forma de firma en main** (§14) |
+| `backfill-evidencia-ingresos.mjs` | Evidencia (`purpose:'image'`). Matcher B o C. | ídem | Plantilla, G |
+| `verify-prod-promote-parity.mjs` | Paridad KID ↔ PROD poblado por promoción (matcher C). Solo lectura. | `--config` `--via-promote` `--promote-run` `--only` `--sample` | — |
+| `fix-registro-instrumento-dia-jornada.mjs` | Reparación de ejemplo: desactivar y reenviar con el mismo `client_local_id`. | `--dry-run` `--confirm` | Plantilla |
+| `fix-instrumento-ingresos-qa.mjs` | Normaliza un campo en QA con `patch_offline_response_data`. | `--dry-run` `--confirm` `--limit` | Plantilla |
+| `cargar-historia-kid-2026.mjs` (+ `lib/plan-historia-kid.mjs`, `lib/estado-carga.mjs`) | **Mejor plantilla de carga con fases** (§10.5). Fases E/M/V, precondiciones duras (exit 2), canarios, state por `client_local_id`, nunca `p_reactivate_if_inactive`, maneja P0007. Dry-run por defecto. | `--config` `--silver` `--bronze` `--silver-estudiantes` `--bronze-ingresos` `--confirm` `--dry-run` `--phase` `--only` `--limit` `--out` `--offline-pull` `--ignorar-precondiciones` `--reintentar-conflictos` | Plantilla |
+| `simular-p1.mjs` | Simulación solo lectura (gateway M2M) de una migración de PK. | `--config` `--json` | Plantilla |
+| `recuperar-matriculas-2026-inactivas.mjs` | Reinserta filas inactivas con cargo; bloquea si la PK cae sobre una fila inactiva. | `--dry-run`/`--confirm` (excluyentes) `--silver` `--only` `--limit` | Plantilla |
+
+### 4.3 Fuera de main (pendiente de PR)
+
+**Estos elementos NO están en `main` ni en `qa`.** Existen solo como archivos sin commitear en un
+checkout local de una máquina (`Repos/dynamo/forms-dynamo`, rama de trabajo). Un agente que clone el
+repo **no los encuentra**: no los busques, no los cites como disponibles y no armes un plan que dependa
+de ellos hasta que entren por PR a `qa`.
+
+| Elemento | Qué pretende hacer | Consecuencia hoy |
 |---|---|---|
-| `fetch-schemas` (`fetch-source-schemas.mjs`) | ❌ (solo `--config`) | ❌ |
-| `clone-project` | ❌ | ✅ |
-| `extract` | ✅ | ❌ |
-| `transform` | ✅ | ❌ |
-| `wipe` | ✅ | ✅ |
-| `load` | ✅ | ✅ |
+| `backfill-firma-asistencia.mjs`, `backfill-foto-clase-asistencia.mjs`, `backfill-evidencia-egresos.mjs` | Backfills que **exigen** `--via-promote` | No hay backfill de asistencia ni de egresos: se hace copiando uno de los 3 de `main` (§11.6) |
+| `check-field-coverage.mjs` | Diagnóstico de cobertura legado ↔ destino por campo | El diagnóstico previo al backfill se hace a mano (§11.1) |
+| `retouch-response-updated-at.mjs` | Re-tocar `updated_at` para que analytics normalice un backfill tardío | Sin herramienta; un backfill tardío puede quedar invisible para analytics (§12.5) |
+| Arreglo de **forma de firma** en `lib/backfill-attachment.mjs` | `signature` → string plano, no `{files:[url]}` | **Bug vigente en main** (§11.3, §14) |
+| `clientLocalIdSeedFor` (semilla por form en todos los recálculos) | `verify-parity`, backfills y matcher C respetan `form.clientLocalIdSeed` | Vigente en main: ignoran la semilla por form (§8.1, §14) |
+| Marcador `_BLOQUEADO` en el config, que aborta `load.mjs` | Bloquear una carga a propósito | No existe en main: bloquear un config requiere `paused` o no correr el script |
+| Otros scripts sin commitear de reparación puntual (`aplicar-bajas-*`, `fix-firmas-shape-prod.mjs`, `fix-tecnica-vocal-prod.mjs`, `measure-r5-r6.mjs`, …) | Reparaciones de un cliente concreto | No auditados; ignorarlos |
 
-Pasarle cualquiera de los dos a `run.mjs` termina en
-`TypeError: Unknown option '--dry-run'` (o `'--only'`) en la **primera** etapa
-que no lo declara, y el pipeline se detiene ahí. Usá `run.mjs` **pelado**
-(`--config` + `--stage`), o corré las etapas standalone cuando necesites acotar
-por slug o ensayar en seco — que es de todos modos lo recomendado la primera vez
-(§4.3). Arreglarlo sería filtrar los flags por etapa en `runStage()`; hasta
-entonces, no confíes en la propagación.
+**Pendiente de decisión de Daniel:** commitear (PR a `qa`) o descartar ese trabajo local. Cuando entre,
+esta sección se vacía y §11/§14 se actualizan.
 
-**Solo las filas 0, 0.75, 1, 2, 3 y 4 de esta tabla son etapas de `run.mjs`.**
-Las demás (0.5, 0.8, 4b, 5, 6) son scripts sueltos que se corren a mano.
+### 4.4 Módulos de `lib/` (lógica pura, testeada sin red ni disco)
 
-| # | Script | Qué hace | Escribe en el destino |
-|---|---|---|---|
-| 0 | `fetch-source-schemas.mjs` | Lee el `schema` jsonb REAL (con `component_id`) de cada form **origen ya existente en Dynamo** vía `bi_reader` directo a Postgres → `runs/<runKey>/schemas/<slug>.json`. | no (solo lectura) |
-| 0.5 | `extract-schema.mjs` | Baja la **definición** del form del LEGADO (XForm/OpenRosa de KID) y la traduce a un BORRADOR de `forms.schema` + warnings → `schema-drafts/`. **Fuera de la cadena de `run.mjs` a propósito**: entre su output y el paso siguiente hay revisión humana. | no |
-| 0.75 | `clone-project.mjs` | Crea cada form DESTINO con ese schema vía `forms_admin_create_form`. Escribe `destinationFormId` **de vuelta en el config**. | **sí** (forms) |
-| 0.8 | `clone-project-roles.mjs` | Lo que `clone-project` NO copia: `roles`, `user_roles` y `task_templates` (incluido `assignee_role_id`). Idempotente y aditivo. | **sí** |
-| 1 | `extract.mjs` | Pega al legado y guarda el crudo SIN transformar en `runs/<runKey>/bronze/<endpoint>.json`. Es el "Bronze" propio del legado. | no |
-| 2 | `transform.mjs` | Aplica el `fieldMapping` y arma el payload `{clientLocalId, filledAtLocal, responseData}` → `runs/<runKey>/silver/<slug>.json` (+ `<slug>.warnings.json`). | no |
-| 3 | `wipe.mjs` | Desactiva (soft-delete) respuestas previas **de origen migración** del form destino. | **sí** (baja lógica) |
-| 4 | `load.mjs` | Sube cada registro vía `submit_offline_form_response_with_outcome` (M2M). Resumable e idempotente. | **sí** |
-| 4b | `patch-fields.mjs` | Propaga campos que el `fieldMapping` ganó DESPUÉS de una carga ya hecha (load no los propaga: es idempotente). | **sí** |
-| 5 | `deactivate-legacy-inactive.mjs` | Aplica las bajas que el legado ya tenía (`Estado=Inactivo` → `is_active=false`). Corre **después** de load. | **sí** (baja lógica) |
-| 6 | `verify-parity.mjs` | Paridad legado-fresco ↔ destino: conteos + muestra campo a campo. | no |
-
-### 0.2 Promoción de un proyecto entero QA/sandbox → PROD
-
-| Script | Qué hace |
+| Módulo | Rol |
 |---|---|
-| `promote-esm-qa-to-prod.mjs` | **Plantilla de referencia, no genérico** (tiene ids hardcodeados del caso ESM). Borra el contenido viejo de PROD y recrea forms + shared_resources en **tiers de dependencia**, remapeando `dataSource.resourceId`. Resumable vía `state.json` (`formIdMap`, `resourceIdMap`). |
-| `migrate-esm-responses-qa-to-prod.mjs` | Copia las `form_responses` **activas** del proyecto origen a los forms ya recreados en PROD. `response_data` viaja TAL CUAL (mismos `component_id`), con `client_local_id` en un **namespace propio del promote**. Deja `data-state/<sourceFormId>.json`. |
-| `migrate-esm-blobs-qa-to-prod.mjs` | Limpia el cruce de ambientes que deja el paso anterior: `response_data` con URLs de blob de QA → descarga por SAS de QA, sube a PROD, parchea solo esos campos. |
+| `field-mapping.mjs` | Motor de `fieldMapping` |
+| `dedupe-latest-per-group.mjs`, `generate-ordinal.mjs`, `derived-fields.mjs`, `repeater-fixed-columns.mjs`, `repeater-system-max.mjs` | Extensiones de transform |
+| `exclude-rows.mjs` | `form.excludeWhen` |
+| `uuid5.mjs` | `client_local_id`, `resolveClientLocalIdSeed` |
+| `run-paths.mjs`, `endpoint-filename.mjs`, `secrets.mjs` | Infraestructura (`runRoot` falla si faltan `environment`/`projectId`) |
+| `legacy-http-client.mjs` | Cliente KID |
+| `forms-gateway-client.mjs` | M2M + `select` con fallo ruidoso (`POSSIBLE_TRUNCATION`) + **`selectAllPaged`** (vive acá; `backfill-attachment` solo lo reexporta) |
+| `stage-flags.mjs` | Qué flags acepta cada etapa |
+| `prod-write-guard.mjs` | Guard PROD |
+| `load-success-statuses.mjs` | `SUCCESS_STATUSES` compartido por load y deactivate |
+| `select-ids-to-deactivate.mjs`, `patch-fields-selector.mjs`, `parity-compare.mjs` | Lógica pura de deactivate / patch / verify |
+| `backfill-attachment.mjs`, `backfill-promote-lineage.mjs` | Pipeline de adjuntos y matchers A/B/C |
+| `plan-historia-kid.mjs`, `estado-carga.mjs` | Carga por fases (plantilla) |
+| `xform-parser.mjs` | Lo explica `xlsform-translator` |
 
-### 0.3 Backfill de adjuntos (fotos, firmas, evidencia) desde el legado
+**Tests:** `lib/__tests__/*.test.mjs` corren con **vitest** (`vitest.config.ts` incluye
+`scripts/**/*.{test,spec}.mjs`): `npx vitest run scripts/legacy-migration`. Si tocás un módulo de `lib/`,
+hay test que actualizar.
 
-| Script / módulo | Qué hace |
+### 4.5 Exit codes
+
+| Código | Significado |
 |---|---|
-| `lib/backfill-attachment.mjs` | **El pipeline compartido de 5 pasos** + los matchers A y B + la guarda de idempotencia contra la DB + `selectAllPaged`. |
-| `lib/backfill-promote-lineage.mjs` | **Matcher C** — linaje de promoción sandbox→PROD (`--via-promote`). |
-| `backfill-photos.mjs` | Foto de un maestro de personas. Matcher A (clave de negocio); con `--via-promote` corre **también** el C y **cruza** los dos (aborta si discrepan). `--via-promote` es **opcional** acá. |
-| `backfill-firma-profesores.mjs`, `backfill-evidencia-ingresos.mjs` | Firma / evidencia. `--via-promote` **opcional**: con él, matcher C; sin él, matcher B contra el bronze cacheado. |
-| `backfill-firma-asistencia.mjs`, `backfill-foto-clase-asistencia.mjs`, `backfill-evidencia-egresos.mjs` | Idem, pero **exigen `--via-promote`** — abortan con `exit 1` y mensaje explícito si falta. |
-| `check-field-coverage.mjs` | **Solo lectura**: mide cobertura legado ↔ destino para un campo (`gap` / `ya poblado` / `poblado pero SIN form_attachments` = roto). Es el diagnóstico previo a decidir si hay backfill que hacer. |
-
-**Los 6 backfills comparten EXACTAMENTE el mismo set de flags** (verificado uno
-por uno): `--config` · `--dry-run` · `--limit N` · `--include-inactive` ·
-`--via-promote <config-sandbox.json>` · `--promote-run <dir>`. La única
-diferencia entre ellos es si `--via-promote` es obligatorio (fila 3) u opcional
-(filas 1 y 2). `--promote-run` pisa el directorio del promote del que sale el
-linaje (default `DEFAULT_PROMOTE_RUN_DIR` de `lib/backfill-promote-lineage.mjs`)
-— es la válvula del §5.3 para re-correr sin tocar el `data-state/` original.
-
-### 0.4 Reparaciones puntuales
-
-| Script | Cuándo |
-|---|---|
-| `patch-fields.mjs` | El `fieldMapping` ganó campos después de la carga. |
-| `retouch-response-updated-at.mjs` | Un backfill tardío no fue visto por `analytics.normalize_form_responses()` (ventana "hot" de ~15 min). Re-aplica el MISMO valor por RPC: no cambia dato, solo dispara `updated_at`. 3 modos: `snapshot` → `patch` → `verify`. |
-| `fix-registro-instrumento-dia-jornada.mjs` | **Ejemplo** de reparación de datos tras un cambio de schema (partir un campo combinado en dos). No es genérico; sirve como patrón: desactivar + reenviar con el mismo `client_local_id` y `p_reactivate_if_inactive:true` es la ÚNICA vía de reescribir `response_data` entero. |
-| `verify-prod-promote-parity.mjs` | Verificar paridad legado ↔ PROD cuando PROD se pobló **por promoción** (ver §6.2). |
-| `wipe.mjs` + `load.mjs --reset-state` | Rollback / re-carga (§8). |
-
-### 0.5 Módulos de `lib/` (lógica pura, testeada sin red ni disco)
-
-`field-mapping.mjs` (contrato de mapeo) · `dedupe-latest-per-group.mjs` ·
-`generate-ordinal.mjs` · `derived-fields.mjs` · `repeater-fixed-columns.mjs` ·
-`repeater-system-max.mjs` · `xform-parser.mjs` · `uuid5.mjs` ·
-`run-paths.mjs` · `endpoint-filename.mjs` · `legacy-http-client.mjs` ·
-`forms-gateway-client.mjs` · `secrets.mjs`. Los tests viven en
-`lib/__tests__/` — **si tocás uno de estos módulos, hay test que actualizar**.
+| 0 | OK (ojo: `wipe` también sale 0 cuando **omite** un form por `POSSIBLE_TRUNCATION`, §12.1) |
+| 1 | Fallas: `load`, `patch-fields`, `deactivate-legacy-inactive` (inactivas sin respuesta cargada), `verify-parity`/`verify-prod-promote-parity` (discrepancias), argumento obligatorio faltante |
+| 2 | `cargar-historia-kid-2026`: falló una precondición (o error no atrapado); `simular-p1`: error no atrapado; `clone-project` (inalcanzable hoy, §14) |
+| 3 | Guard PROD: falta o no coincide `--confirm-prod-write` |
 
 ---
 
-## 1. Filosofía — el legado se TRADUCE, no se copia
+## 5. El config — un JSON por (cliente × ambiente × proyecto)
 
-**Migrar no es replicar el sistema viejo dentro de Dynamo.** Es entender la
-estructura lógica del negocio que ese sistema modelaba —muchas veces *a pesar de*
-sus propias limitaciones— y volver a expresarla bien acá. El legado es la
-**fuente de los datos** y la **evidencia escrita de las reglas de negocio**; no
-es la referencia de diseño, y sus deformaciones de captura no se heredan.
+`configs/<cliente>-<legado>.<env>.json`. **Nunca se comparte entre ambientes ni entre proyectos** (§13.4).
+Las claves que empiezan con `_` (`_readme`, `_note`, …) son documentales: ningún script las lee.
 
-Esto se decide **antes** de escribir una línea de `fieldMapping`:
-
-| Se HEREDA (estructura lógica) | NO se hereda (deformación del legado) |
-|---|---|
-| Qué entidades existen y cómo se relacionan | Cómo el legado codificó los valores (`16_17` por un horario) |
-| Las reglas de negocio reales (alta/baja/reactivación, multiplicidad) | Los nombres internos de sus catálogos |
-| Los campos que el negocio efectivamente usa | Los campos que existen solo por un workaround del builder viejo |
-| La multiplicidad real (la misma persona cursa dos veces lo mismo) | Cómo el legado la emuló (opciones `Guitarra 2`, `Guitarra 3`) |
-
-**El dominio canónico es el de Dynamo.** Cuando el valor del legado y el nuestro
-difieren, el nuestro manda y `mapValues` traduce **hacia acá**, nunca al revés:
-el histórico es finito y se traduce una vez; el vocabulario sucio se paga en cada
-dashboard, cada filtro y cada carga futura.
-
-Catálogo de "no heredar" (todos medidos en migraciones reales):
-
-- **Códigos internos como valor de negocio** → traducir a valor legible.
-- **Nombre interno ≠ nombre del negocio** → manda el término del negocio.
-- **El mismo valor en varias formas** (`TecnicaVocal` y `Tecnica_Vocal`
-  conviviendo) → colapsar a UNO y cerrar el catálogo destino.
-- **Multiplicidad emulada con opciones** → se modela con FILAS + PK compuesta
-  (ver `generateOrdinal`, §3.6), nunca inflando el catálogo.
-- **Basura de captura que el constraint del legado dejaba pasar** (caso real:
-  823 de 1.065 importes eran `"000000"` con un `constraint regex(., '[0-9]{5,6}')`
-  que validaba el FORMATO y no el contenido) → `zeroAsEmpty`, y **reportar el
-  conteo**. Un cero migrado en silencio es un dato FALSO, peor que uno ausente.
-
-**Lo que sí hay que copiar y a menudo se pierde:** las ayudas de negocio que el
-legado resolvía (prefill al actualizar, cálculos automáticos). Leer los
-`calculate`/`relevant` del XForm como lo que son: **la especificación funcional
-escrita del cliente**, muchas veces la única que existe.
-
-**`mapValues` vacío en un form con selects es SOSPECHOSO, no correcto.** La
-contraprueba catálogo-diseñado vs catálogo-usado que ya computa
-`extract-schema.mjs` es el detector: si arroja divergencias y `mapValues` sigue
-vacío, la carga mete dos vocabularios en la misma columna.
-
-### 1.1 Discovery — lo que hay que resolver antes de tocar nada
-
-1. **¿Qué credencial de lectura hay contra el legado?** Auth, **paginación real
-   (verificar en vivo, no asumir)**, rate limits, y si expone la *definición* de
-   sus forms además de los datos.
-2. **¿Qué endpoint/tabla del legado corresponde a qué form de Dynamo?** Si el
-   legado no es autoexplicativo, esto se resuelve con quien conoce el negocio.
-3. **¿El proyecto destino ya existe, o hay que crearlo?** Crear proyecto +
-   invitar la identidad M2M como `project_admin` es un **paso humano** (§2.1).
-4. **¿Qué forms del destino ya existen y cuáles hay que clonar?** Si ya existen,
-   `clone-project.mjs` no corre: se setea `destinationFormId` a mano en el config.
-5. **¿Cuál es la clave primaria del legado por form** (`primaryKeyField`,
-   típicamente `prikey`) **y cuál es el timestamp del evento**
-   (`eventTimestampField`)?
-6. **¿El legado modela ediciones como filas nuevas?** (patrón captura/actualización
-   `c*`/`a*`) → `dedupeLatestPerGroup`.
-7. **¿Hay grupos repetidores?** ¿El legado los expone como sub-endpoint
-   normalizado o como columnas fijas paralelas? (§3.5)
-8. **¿Hay una columna de baja en el origen?** → `legacyStatus`.
-9. **¿Hay adjuntos binarios?** (fotos, firmas, evidencia) → workstream aparte (§7).
-10. **¿El destino tiene campos calculados por el navegador** (`calculation`, un
-    `pk_field_id` que es `info_text` con `dynamicContent`)? → `derivedFields`,
-    **crítico**: si no, la PK de TODOS los registros entra NULL en silencio (§9).
-
-### 1.2 Autorización — lo que un agente NO decide solo
-
-- **Toda escritura contra PROD requiere autorización explícita de Daniel**, ítem
-  por ítem. Un plan aprobado para QA no autoriza PROD.
-- **Nada de `psql`/INSERT directo.** Todo el pipeline escribe por la API real
-  (`/api/rpc/{name}` y `/api/data` de `func-forms-dynamo-<env>`), autenticado
-  M2M. Si una operación no tiene camino de API, la excepción se documenta en el
-  plan — **nunca hay fallback silencioso a SQL**.
-- **La escalera de escritura no es negociable**: `--dry-run` completo → **1 fila
-  real, verificada a mano** → un lote chico (`--limit 20`) verificado → corrida
-  completa. Es el protocolo con el que se validaron todos los backfills reales.
-- Cualquier borrado (`forms_admin_delete_form`, `delete_shared_resource`) sobre
-  un proyecto con datos de cliente es **irreversible** y necesita autorización
-  nombrada, con la lista de ids congelada en el script (no releída en vivo, para
-  que un drift posterior no amplíe el alcance en silencio).
-
----
-
-## 2. Los tres caminos de poblado — no son intercambiables
-
-Esta es **la distinción que más errores causa**, porque los tres terminan con
-filas en `form_responses` pero generan `client_local_id` en namespaces distintos,
-y por lo tanto **necesitan matchers distintos** para cualquier operación posterior
-(backfill, verificación, reparación).
-
-| Camino | Cómo se pobló | `client_local_id` | Matcher para operar después |
-|---|---|---|---|
-| **A. Carga directa desde el legado** (`extract`→`transform`→`load`) | El pipeline base | `uuidv5(legacyKey, ns(seed, slug))` — ver §3.7 | **B** (recalcular la fórmula) o **A** (clave de negocio) |
-| **B. Promoción entre proyectos Dynamo** (`promote` + `migrate-responses`) | Copia proyecto→proyecto | `uuidv5("<prodFormId>:<sourceResponseId>", NS_promote)` — **sin ninguna relación con la clave del legado** | **C** (linaje de promoción, `--via-promote`) |
-| **C. Captura nativa** (usuarios reales usando la app) | La SPA / MCP | **NULL** | ninguno — estas filas **no se tocan nunca** |
-
-**Consecuencia operativa, medida:** correr el matcher B contra un proyecto
-poblado por promoción **matchea 0 filas y no da error** — reporta "0 sin match"
-sobre la nada. Por eso los scripts nuevos **exigen `--via-promote`** y abortan si
-falta.
-
-### 2.1 El paso manual (por diseño, no automatizar)
-
-`clone-project.mjs` **no** crea el proyecto destino ni invita a la identidad M2M.
-Esas RPCs (`admin_create_project`, `admin_invite_project_member`) viven en otro
-gateway (`pg-gateway-dynamo`, dominio de auth-dynamo) donde la identidad M2M de
-forms no tiene audience/appRole verificada, y es un paso **raro**: una vez por
-cliente nuevo, no una vez por registro.
-
-Si `destination.projectId` está vacío, el script **imprime las dos líneas exactas
-que un global-admin humano debe correr y sale con código 2**. El
-`is_admin=true` del invite **no es opcional**: `forms_admin_gate` exige que la
-identidad M2M sea project-admin del proyecto destino, y ese mismo gate es el que
-habilita `p_skip_notifications` (§9.1).
-
----
-
-## 3. El config — un JSON por (cliente × ambiente × proyecto)
-
-`configs/<cliente>-<legado>.<env>.json`. **Nunca se comparte entre ambientes ni
-entre proyectos** (§9.4).
-
-### 3.1 Bloques de nivel raíz
+### 5.1 Raíz
 
 ```jsonc
 {
-  "client": "acme",                    // slug del cliente — parte del runKey y del namespace de uuid5
+  "client": "acme",                    // slug — parte del runKey y de la semilla de client_local_id
   "legacySystem": "kid",
-  "projectName": "Acme S.A.",          // usado solo en el mensaje del paso manual
-  "projectDescription": "...",
-  "clientLocalIdSeed": "acme-r2",      // OPCIONAL — pisa `client` SOLO para derivar client_local_id (§3.7)
+  "projectName": "Acme S.A.", "projectDescription": "...",  // solo mensajes/logs
+  "clientLocalIdSeed": "acme-r2",      // OPCIONAL — pisa `client` SOLO para derivar client_local_id (§8.1)
 
   "sourceSchemaRead": {                // bi_reader read-only contra el Postgres ORIGEN (fetch-source-schemas)
     "host": "pg-dynamo-<env>.postgres.database.azure.com", "port": 5432, "database": "postgres",
@@ -275,16 +287,16 @@ entre proyectos** (§9.4).
   },
 
   "source": {                          // el LEGADO
-    "baseUrl": "https://api.<legado>/api/v1/data",
+    "baseUrl": "https://api.kontrolid.com/api/v1/data",
     "auth": { "type": "basic", "usernameSecret": {...}, "passwordSecret": {...} },
     "pagination": { "type": "limit-only", "limitParam": "limit", "limitValue": 100000 },
-    "formXmlBaseUrl": "..."            // opcional — override del host OpenRosa (default: origin de baseUrl)
+    "formXmlBaseUrl": "..."            // opcional — override del host OpenRosa (default: origen de baseUrl)
   },
 
   "destination": {                     // el proyecto DynamoForms destino
-    "environment": "qa",               // OBLIGATORIO — namespacea runs/
+    "environment": "qa",               // OBLIGATORIO — namespacea runs/ y decide el guard PROD y la URL de blob
     "functionAppBaseUrl": "https://func-forms-dynamo-qa.azurewebsites.net",
-    "projectId": "<uuid>",             // OBLIGATORIO — namespacea runs/; lo llena clone-project si falta
+    "projectId": "<uuid>",             // OBLIGATORIO — namespacea runs/ (lo llena clone-project si falta)
     "m2mServiceAccountEmail": "svc-...@dynamotech.co",
     "auth": { "type": "client_credentials", "tenantId": "...", "clientId": "...",
               "scope": "api://<forms-app-clientId>/.default",
@@ -292,135 +304,142 @@ entre proyectos** (§9.4).
   },
 
   "destinationRead": { /* bi_reader read-only contra el Postgres DESTINO — verify-parity */ },
-
-  "forms": [ /* §3.2 */ ]
+  "forms": [ /* §5.2 */ ]
 }
 ```
 
-**Ningún secreto en texto plano, nunca.** El config solo referencia
-`{vault, name, azureConfigDir}`; `lib/secrets.mjs` lo lee con
-`az keyvault secret show` en el momento y **no lo cachea a disco ni lo loguea**.
+Notas: `environment` + `projectId` son obligatorios (`run-paths.mjs` lanza error si faltan). `environment`
+también decide el host de blob de los backfills: `prod` → `stdynamoformsprod`, **cualquier otro valor** →
+`stdynamoformsqa`. **Ningún secreto en texto plano**: `lib/secrets.mjs` lee con `az keyvault secret show`
+en el momento y no lo cachea a disco ni lo loguea.
 
-### 3.2 `forms[]` — un objeto por form
+### 5.2 `forms[]` — un objeto por form
+
+| Clave | Efecto / nota |
+|---|---|
+| `slug` | Clave local; nombra bronze/silver/state |
+| `sourceFormId` | **Dos significados** (§5.3) |
+| `endpoints[{path,label,fieldMappingOverrides}]` | Qué endpoints del legado alimentan el form (§13.7) |
+| `primaryKeyField` | Default `prikey` en transform/load. **`deactivate-legacy-inactive` NO tiene default**: dejarlo ausente manda todas las filas a "sin respuesta cargada" |
+| `eventTimestampField` | Default `Hora de Subida` → `filled_at_local` |
+| `destinationFormId` | Lo escribe `clone-project` o se setea a mano. Un form sin él se omite en wipe/load/verify |
+| `fieldMapping` | §5.6. Un form sin `fieldMapping` se omite en transform con warning (forma legítima de "todavía no mapeado") |
+| `paused`, `pausedReason` | Omite el form en `extract, transform, wipe, load, patch-fields, verify-parity` (y `extract-schema`). **NO lo leen `clone-project`, `deactivate-legacy-inactive` ni los backfills** |
+| `cloneStatus` | Status con el que `clone-project` crea el form |
+| `wipeAlsoBulkUpload` | §12.1 |
+| `legacyStatus{sourceField,inactiveValues}` | §5.9 |
+| `dedupeLatestPerGroup` | §5.4 |
+| `repeaterGroups[]` | §5.5 |
+| `generateOrdinal`, `derivedFields` | §5.7, §5.8 |
+| **`clientLocalIdSeed`** (por form) | Gana sobre el de la raíz (§8.1) |
+| **`excludeWhen{allOf:[…], _reason}`** | Descarta filas del legado (§5.10) |
+
+### 5.3 `sourceFormId` — significa cosas distintas según el script
+
+- `fetch-source-schemas` / `clone-project`: **UUID del form origen en Dynamo** (clonar un form que ya
+  existe).
+- `extract-schema` (skill `xlsform-translator`): **ident de KID** (`s<proj>_<survey>`).
+- Backfills: **nombre del archivo bronze** (`bronze/<sourceFormId>.json`).
+
+**Un mismo config no sirve para dos de estos usos a la vez.**
+
+### 5.4 `dedupeLatestPerGroup` — legados que modelan la edición como fila nueva
+
+Cada edición inserta una **fila nueva completa**, con columnas `c*`/`*Anterior` (captura original) y
+`a*` (valor vigente). Un form de "estado vigente" necesita colapsar el log a **una fila por grupo de
+negocio**.
 
 ```jsonc
-{
-  "slug": "estudiantes",               // clave local — nombra bronze/silver/state
-  "sourceFormId": "s1976_41516",       // id del form en el legado (key de formXML)
-  "endpoints": [ { "path": "s1976_41516", "label": "app" } ],
-  "primaryKeyField": "prikey",         // default 'prikey'
-  "eventTimestampField": "Hora de Subida",  // default 'Hora de Subida' → filled_at_local
-  "destinationFormId": "<uuid>",       // lo escribe clone-project.mjs, o se setea a mano
-  "fieldMapping": { "comp-XXX": { ... } },  // §3.3
-  "paused": false, "pausedReason": "...",   // omite el form en extract / transform / wipe / load / patch-fields / verify-parity
-                                             // ⚠️ clone-project.mjs y deactivate-legacy-inactive.mjs NO lo chequean
-  "cloneStatus": "active",             // status con el que clone-project crea el form
-  "wipeAlsoBulkUpload": true,          // §8.1
-  "legacyStatus": { "sourceField": "Estado", "inactiveValues": ["Inactivo"] },  // §3.8
-  "dedupeLatestPerGroup": { ... },     // §3.4
-  "repeaterGroups": [ ... ],           // §3.5
-  "generateOrdinal": { ... },          // §3.6
-  "derivedFields": { ... }             // §3.6
+"dedupeLatestPerGroup": {
+  "groupByFields": ["IDEstudiante", "aInstrumento"],  // columnas RAW del legado
+  "orderByField": "prikey",
+  "orderByType": "numeric",           // 'numeric' (default) | 'date' — usar 'date' si prikey no es monótono con la fecha
+  "updateFlagField": "actualizar",    // documental, no participa del algoritmo
+  "valuePrefix": "a"                  // el fieldMapping lee `a<campo>` en vez de `<campo>`
 }
 ```
 
-Un form **sin `fieldMapping`** se omite en transform con warning (es la forma
-legítima de declarar "este form todavía no está mapeado"). Un form **sin
-`destinationFormId`** se omite en wipe/load/verify.
+Se queda con el mayor valor de `orderByField` (numérico o fecha). Opt-in por form. Corre **antes** de
+`excludeWhen`.
 
-### 3.3 Contrato de `fieldMapping` (`lib/field-mapping.mjs`)
+### 5.5 `repeaterGroups[]` — dos modos
+
+DynamoForms guarda un repetidor como **arrays paralelos por campo** (`response_data[componentId][i]` =
+valor de la instancia `i`), **no** como array de objetos.
+
+Claves: `groupId, label, sourceMode ('endpoint' default | 'explode-fixed-columns'), endpoint{path},
+parentKeyField ('parkey'), childKeyField ('prikey'), fieldMapping, sourcePattern, maxInstances`.
+
+**Modo `endpoint`** — el legado expone el grupo como tabla aparte (1 fila por instancia, PK propia + FK
+al padre). El pipeline hace el join + pivot inverso. `childKeyField` solo ordena las instancias. El
+mapping por instancia **no** recibe `fieldPrefix`.
+
+```jsonc
+{ "groupId": "group-1778645707094", "label": "Actividades",
+  "endpoint": { "path": "s2158_52137?form=Inicio_Actividades&merge_select_multiple=yes" },
+  "parentKeyField": "parkey",
+  "fieldMapping": { "comp-abc": { "kidField": "motivo" } } }
+```
+
+**Modo `explode-fixed-columns`** — el legado modela el repetidor como N columnas fijas paralelas.
+
+```jsonc
+{ "groupId": "group-...", "sourceMode": "explode-fixed-columns",
+  "sourcePattern": "IDEstudiante{n}", "maxInstances": 8,
+  "fieldMapping": { "comp-xyz": { "kidFieldPattern": "NombreEstudiante{n}" } } }
+```
+
+La cantidad de instancias = **última posición `n` con valor** (no "presencia de cada n"). `kidFieldPattern`
+es obligatorio en este modo (si falta, lanza error); `skipIfEmpty:true` por defecto en cada instancia.
+
+Reglas comunes:
+
+- Un valor omitido va como **`null` en esa posición**: nunca se saltea un índice (desalinear arrays del
+  mismo grupo rompe la reconstrucción aguas abajo).
+- **Tope del pipeline: `REPEATER_SYSTEM_MAX = 100`** (`lib/repeater-system-max.mjs`). Un padre con más
+  instancias se trunca con warning fuerte: revisar a mano (caso real: un outlier de 175 instancias para un
+  solo padre, casi seguro dato sucio). El tope **efectivo en la app** es `min(repeaterMax del grupo, tope
+  del sistema)`: **subí el `repeaterMax` del form destino con `set-repeater-max.mjs` antes de cargar** si el
+  legado tiene padres con más instancias que el `repeaterMax` actual.
+- Un `checkbox`/multi-valor DENTRO de un repeater (array de arrays) **no está automatizado**.
+- Verificar **en vivo** si el sub-endpoint existe antes de elegir modo: 4 variantes de `?form=` que
+  devuelven las mismas filas del endpoint principal significan "no hay sub-endpoint", no "probé mal".
+
+### 5.6 `fieldMapping` (`lib/field-mapping.mjs`)
 
 Por `component_id` destino, una de estas formas:
 
 | Mapping | Efecto |
 |---|---|
 | `{ "kidField": "col" }` | copia directa (string, trimmeado) |
-| `{ "kidField": "col", "mapValues": {...} }` | traduce el valor crudo. Un valor sin traducción **deja warning y manda el crudo** (mejor visible que perdido) |
-| `{ "default": "Activo" }` | valor fijo — no viene del legado |
-| `{ "kidField": "col", "skipIfEmpty": true }` | vacío ⇒ el campo **no se incluye** en el payload (en vez de `""`) |
-| `{ "kidField": "col", "zeroAsEmpty": true }` | `"0"`, `"000000"`, `"0.00"` se tratan como AUSENTES (`"1000"` y `"0.50"` no se tocan) |
-| `{ "kidField": "col", "splitToArray": { "separator": " ", "mapValues": {...} } }` | multi-valor del legado ⇒ **ARRAY**. Obligatorio si el destino es multi-select (§9.9) |
-| `{ "transformType": "checkboxGroupToSingleSelect", "checkboxFields": { "<col>": "<value>" } }` | el legado modela un select único como N columnas `"0"/"1"`: devuelve el value de la PRIMERA en `"1"` |
-| `{ "transformType": "numericDivide", "kidField": "col", "divisor": 365.25, "decimalPlaces": 0 }` | cálculo que el destino tiene como `calculation` y **`submit_offline_form_response` NO recalcula** |
-| `{ ..., "ignoreFieldPrefix": true }` | escape hatch: este campo NO lleva el `valuePrefix` de `dedupeLatestPerGroup` |
+| **`{ "kidField": ["col1","col2"] }`** | toma el **primero no vacío** de la lista |
+| `{ "kidField": "col", "mapValues": {...} }` | traduce el valor crudo. Un valor sin traducción **deja warning y manda el crudo** |
+| `{ "default": "Activo" }` | valor fijo. **Corta todo lo demás** del mapping |
+| `{ "kidField": "col", "skipIfEmpty": true }` | vacío ⇒ el campo **no se incluye** (en vez de `""`) |
+| `{ "kidField": "col", "zeroAsEmpty": true }` | `"0"`, `"000000"`, `"0.00"` = ausentes (`"1000"` y `"0.50"` no se tocan) |
+| **`{ "kidField": "col", "firstToken": true }`** | se queda con el primer token separado por espacio, **antes** de `mapValues` (multi-select del legado → select único) |
+| `{ "kidField": "col", "splitToArray": { "separator": " ", "mapValues": {...} } }` | multi-valor ⇒ **ARRAY**. Obligatorio si el destino es multi-select (§13.9) |
+| `{ "transformType": "checkboxGroupToSingleSelect", "checkboxFields": { "<col>": "<value>" } }` | N columnas `"0"/"1"` → un select único (value de la PRIMERA en `"1"`) |
+| `{ "transformType": "numericDivide", "kidField": "col", "divisor": 365.25, "decimalPlaces": 0 }` | cálculo que el destino tiene como `calculation` y `submit_offline_form_response` NO recalcula. **No aplica `zeroAsEmpty`** |
+| `{ ..., "ignoreFieldPrefix": true }` | este campo NO lleva el `valuePrefix` de `dedupeLatestPerGroup` |
 
-`transform.mjs` **valida** cada valor de un `select` con `options` estáticas
-contra el schema destino cacheado y **reporta (no aborta)** los que no matchean →
-`silver/<slug>.warnings.json`. **Ese archivo se revisa ANTES de cargar**, no
-después de 10k filas.
+**⚠ Precedencia de `mapValues`:** si el mapping tiene `mapValues` en el **primer nivel**, el motor sale
+ahí y **`splitToArray` y `zeroAsEmpty` del mismo mapping NO se aplican**. Para un multi-select traducido,
+el `mapValues` va **adentro**: `splitToArray: { separator, mapValues }`.
 
-### 3.4 `dedupeLatestPerGroup` — legados que modelan la edición como fila nueva
+`transform.mjs` **valida** cada valor de un `select` con `options` estáticas contra el **`value`** de las
+opciones del schema destino cacheado (no contra el `label`: `mapValues` debe producir el `value`) y
+**reporta (no aborta)** los que no matchean → `silver/<slug>.warnings.json`. **Ese archivo se
+revisa ANTES de cargar**, no después de 10k filas.
 
-Patrón genérico de KID: en vez de un `UPDATE`, cada edición inserta una **fila
-nueva completa**, con columnas `*Anterior`/`c*` (captura original) y `a*` (valor
-vigente). Un form destino de "estado vigente" (no de historial) necesita colapsar
-el log a **una fila por grupo de negocio** antes de cargar.
+Por-endpoint: `endpoints[].fieldMappingOverrides` se mergea componente por componente sobre el base
+(§13.7).
 
-```jsonc
-"dedupeLatestPerGroup": {
-  "groupByFields": ["IDEstudiante", "aInstrumento"],  // columnas RAW del legado
-  "orderByField": "prikey",                           // se queda con el MAYOR valor numérico
-  "updateFlagField": "actualizar",                    // documental, no participa del algoritmo
-  "valuePrefix": "a"                                  // el fieldMapping lee `a<campo>` en vez de `<campo>`
-}
-```
+### 5.7 `generateOrdinal`
 
-Sin este bloque, el comportamiento de `transform.mjs` es idéntico al histórico
-(es opt-in por form).
-
-### 3.5 `repeaterGroups[]` — dos modos
-
-DynamoForms guarda un grupo repetidor como **arrays paralelos por campo**
-(`response_data[componentId][i]` = valor de la instancia `i`), **no** como array
-de objetos.
-
-**Modo `"endpoint"` (default)** — el legado expone el grupo como tabla
-normalizada aparte (1 fila por instancia, PK propia + FK al padre). El pipeline
-hace el join+pivot inverso:
-
-```jsonc
-{
-  "groupId": "group-1778645707094", "label": "Actividades",
-  "endpoint": { "path": "s2158_52137?form=Inicio_Actividades&merge_select_multiple=yes" },
-  "parentKeyField": "parkey",   // obligatorio — apunta al primaryKeyField del padre
-  "childKeyField": "prikey",    // default 'prikey' — SOLO para ordenar las instancias
-  "fieldMapping": { "comp-abc": { "kidField": "motivo" } }
-}
-```
-
-**Modo `"explode-fixed-columns"`** — el legado NO tiene sub-endpoint y modela el
-repetidor como N columnas fijas paralelas del mismo registro:
-
-```jsonc
-{
-  "groupId": "group-...", "sourceMode": "explode-fixed-columns",
-  "sourcePattern": "IDEstudiante{n}",   // decide PRESENCIA de la instancia n
-  "maxInstances": 8,
-  "fieldMapping": { "comp-xyz": { "kidFieldPattern": "NombreEstudiante{n}" } }
-}
-```
-
-Reglas comunes a los dos modos:
-
-- Un valor omitido va como **`null` en esa posición** — **nunca se saltea un
-  índice**: desalinear dos arrays del mismo grupo rompe la reconstrucción de
-  instancias aguas abajo (Silver/Fabric).
-- **Tope duro `REPEATER_SYSTEM_MAX = 20`**. Un padre con más instancias se trunca
-  con warning fuerte — revisar a mano, no asumir que el corte es inocuo (caso
-  real: un outlier de 175 instancias para un solo padre, casi seguro dato sucio).
-- Un `checkbox`/multi-valor DENTRO de un repeater (array de arrays) **no está
-  automatizado** — si el legado trae multi-valor real por instancia, hay que
-  resolverlo explícitamente antes de cargar.
-- Verificar **en vivo** si el sub-endpoint existe antes de elegir modo: en un
-  caso real, 4 variantes de `?form=` devolvieron exactamente las mismas filas del
-  endpoint principal — eso es "no hay sub-endpoint", no "probé mal".
-
-### 3.6 `generateOrdinal` y `derivedFields` — lo que el navegador calcula y la carga offline no
-
-**`generateOrdinal`** resuelve la multiplicidad que el legado emulaba con sufijos
-de catálogo (`Guitarra2` = la segunda vez, no otro instrumento). Numera 1..N las
-filas que comparten la misma clave de negocio para que una PK que de otro modo
-colisiona identifique una sola fila.
+Resuelve la multiplicidad que el legado emulaba con sufijos de catálogo (`Guitarra2` = la segunda vez).
+Numera 1..N las filas que comparten clave de negocio para que una PK que de otro modo colisiona
+identifique una sola fila.
 
 ```jsonc
 "generateOrdinal": {
@@ -428,18 +447,18 @@ colisiona identifique una sola fila.
   "ignoreFieldPrefixFor": ["IDEstudiante"],   // las que no tienen variante a*
   "orderByField": "prikey",
   "targetComponent": "comp-...",
-  "mapValues": { "Guitarra2": "Guitarra", ... }  // OBLIGATORIO si el catálogo trae sufijos:
-                                                 // agrupa por el instrumento YA colapsado
+  "mapValues": { "Guitarra2": "Guitarra" }    // OBLIGATORIO si el catálogo trae sufijos
 }
 ```
 
-Se calcula sobre los registros **ya deduplicados** y sobre **todos a la vez** (el
-ordinal de una fila depende de cuántas hermanas tenga). Si el config apunta a un
-componente que el `fieldMapping` también escribe, **gana el ordinal**.
+Se calcula sobre los registros **ya deduplicados** y **por endpoint** (dentro del loop de endpoints de
+`transform.mjs`): **en un form con varios endpoints el ordinal se reinicia en cada uno**. Si el config
+apunta a un componente que el `fieldMapping` también escribe, **gana el ordinal**.
 
-**`derivedFields`** arma los campos que en el form calcula el NAVEGADOR y que en
-una carga offline no calcula nadie — típicamente el `pk_field_id` cuando es un
-`info_text` con `dynamicContent`:
+### 5.8 `derivedFields` — lo que el navegador calcula y la carga offline no
+
+Arma campos que en el form calcula el NAVEGADOR y en una carga offline no calcula nadie — típicamente el
+`pk_field_id` cuando es un `info_text` con `dynamicContent`.
 
 ```jsonc
 "derivedFields": {
@@ -448,743 +467,724 @@ una carga offline no calcula nadie — típicamente el `pk_field_id` cuando es u
 }
 ```
 
-Es un dict **ORDENADO**: cada plantilla se resuelve contra el `responseData` ya
-armado (fieldMapping → ordinal → repetidores) y contra los derivados anteriores.
-**La plantilla debe replicar EXACTAMENTE el `dynamicContent` del form,
-separadores incluidos** — si difieren, los registros migrados y los cargados por
-la UI tendrán claves distintas para la misma entidad y el prefill no encontrará
-los históricos, que es justo lo que la PK existe para evitar. Ver §9.5 para por
-qué omitirlo es catastrófico y silencioso.
+Es un dict **ORDENADO**. **Orden real de `transform.mjs`: fieldMapping → ordinal → derivedFields →
+repetidores.** Cada plantilla se resuelve contra el `responseData` ya armado y los derivados anteriores;
+**no puede leer campos de un repetidor** (se mezclan después). La plantilla debe replicar
+**exactamente** el `dynamicContent` del form, separadores incluidos: si difiere, los registros migrados y
+los cargados por la UI tendrán claves distintas para la misma entidad.
 
-### 3.7 `client_local_id` — la garantía de idempotencia
+**No hay validación previa:** `validateDerivedFields` se importa en `transform.mjs` pero nunca se llama.
+Verificá a mano que el `pk_field_id` esté en `derivedFields` o en el `fieldMapping` (§8.4, §14).
 
-```
-clientLocalId(seed, formSlug, `${endpoint.path}:${legacyKey}`)
-   seed = config.clientLocalIdSeed ?? config.client
-   ns   = uuidv5(`${seed}:${formSlug}`, LEGACY_MIGRATION_ROOT_NAMESPACE)
-```
-
-`submit_offline_form_response` es idempotente por `(client_local_id, user_id,
-form_id)` — un reintento del MISMO registro **nunca duplica fila**. Por eso una
-corrida de 10k que se corta a la mitad se reanuda sin trackear nada a mano.
-
-Tres detalles que hacen que una versión "obvia" de esta fórmula matchee **cero**
-filas en silencio, y que hay que respetar en cualquier script que la recalcule:
-
-1. la semilla **no siempre es `config.client`** — `clientLocalIdSeed` la pisa;
-2. la clave legada **no es el `prikey` pelado**, es `endpoint.path:prikey`;
-3. `endpoint.path` sale de `form.endpoints[]`, **no de `sourceFormId`** (suelen
-   coincidir, pero son campos distintos).
-
-**`clientLocalIdSeed` es un ESCAPE, no la solución.** Existe porque
-`idx_form_responses_client_local_id` es UNIQUE GLOBAL pero el lookup de
-idempotencia filtra además por `user_id`: si un form ya fue cargado por **otra**
-identidad M2M, la RPC no reconoce esas filas como propias, intenta insertar y
-choca con `23505`. Cambiar el seed desbloquea la carga **dejando las viejas como
-filas huérfanas**. Documentar siempre por qué se cambió.
-
-### 3.8 `legacyStatus` — las bajas que el legado ya tenía
+### 5.9 `legacyStatus` — las bajas que el legado ya tenía
 
 ```jsonc
 "legacyStatus": { "sourceField": "Estado", "inactiveValues": ["Inactivo"] }
 ```
 
-En DynamoForms el estado canónico **no es un campo del schema**: es
-`form_responses.is_active`. El legado lo guarda como una columna más. La carga
-histórica entra **siempre activa** (`submit_offline_form_response` no recibe
-`is_active`), así que sin `deactivate-legacy-inactive.mjs` los registros que el
-cliente ya había dado de baja **reaparecen vivos** en todos los desplegables y en
-los maestros (que se pueblan con `WHERE is_active = true`).
+En DynamoForms el estado canónico no es un campo del schema: es `form_responses.is_active`. La carga
+histórica entra **siempre activa** (`submit_offline_form_response` no recibe `is_active`); sin
+`deactivate-legacy-inactive.mjs`, los registros dados de baja **reaparecen vivos** en desplegables y
+maestros (que se pueblan con `WHERE is_active = true`).
 
-`sourceField` se lee del **BRONCE**, no del silver: la columna de estado suele
-ser un gap conocido del `fieldMapping` (no se mapea a ningún componente), así que
-en el silver no existe. Ojo con columnas parecidas: en un caso real convivían
-`EstadoCurso` (vigente) y `EstadoCursoAnterior` (previo), con conteos distintos.
+`sourceField` se lee del **BRONCE crudo**, no del silver (la columna de estado suele ser un gap conocido
+del `fieldMapping`). Ojo con columnas parecidas: `EstadoCurso` (vigente) vs `EstadoCursoAnterior`
+(previo) tienen conteos distintos.
+
+### 5.10 `excludeWhen` — descartar filas del legado
+
+```jsonc
+"excludeWhen": { "_reason": "filas de prueba", "allOf": [
+  { "field": "Estado", "equals": "Prueba" },
+  { "field": "IDEstudiante", "notReferencedIn": { "endpoint": "<path de otro endpoint>", "field": "<columna>" } } ] }
+```
+
+**Una clave de condición por término** (no hay `op`/`value`): `{field, notEmpty:true}`, `{field, empty:true}`,
+`{field, equals:"X"}`, `{field, notEquals:"X"}`, `{field, in:[…]}`, `{field, notReferencedIn:{endpoint,field}}`
+(lee el bronze cacheado de ese otro endpoint; valor vacío = "no referenciado"). Un término sin condición
+reconocida **lanza error**. **Solo `allOf`**. Lee columnas **RAW** del legado (con `valuePrefix` si hay
+dedupe). Corre **después** del dedupe y antes del fieldMapping (`lib/exclude-rows.mjs`). Un `excludeWhen` hace que
+el conteo de `verify-parity` no cuadre con KID crudo (§9).
+
+### 5.11 `clientLocalIdSeed` — ver §8.1.
 
 ---
 
-## 4. Orden real de ejecución — playbook end-to-end
+## 6. Filosofía de traducción de VALORES — el legado se TRADUCE, no se copia
 
-**Fase QA/sandbox primero. Siempre. Sin excepción.** PROD se toca recién con
-paridad verificada en QA y autorización explícita.
+**Migrar no es replicar el sistema viejo dentro de Dynamo.** El legado es la **fuente de los datos** y la
+**evidencia escrita de las reglas de negocio**; no es la referencia de diseño y sus deformaciones de
+captura no se heredan. Esto se decide **antes** de escribir una línea de `fieldMapping`.
 
-### 4.1 Preparación
+| Se HEREDA | NO se hereda |
+|---|---|
+| Qué entidades existen y cómo se relacionan | Cómo el legado codificó los valores (`16_17` por un horario) |
+| Las reglas de negocio reales (alta/baja/reactivación, multiplicidad) | Los nombres internos de sus catálogos |
+| Los campos que el negocio efectivamente usa | Los campos que existen por un workaround del builder viejo |
+| La multiplicidad real | Cómo el legado la emuló (opciones `Guitarra 2`, `Guitarra 3`) |
 
-1. **Credencial del legado** en Key Vault + verificar **en vivo** su paginación
-   real y qué devuelve cada endpoint (conteos).
-2. **Identidad M2M del ambiente destino**: `app-dynamo-forms-m2m-<env>`
-   (`client_credentials`, appRole `Forms.Data.Write`), secret en `kv-dynamo-forms`
-   como `forms-m2m-client-secret-<env>`. **Si el ambiente ya tiene M2M de forms,
-   se reusa** — una por ambiente, no una por migración.
-3. **Proyecto destino + invite de la M2M como `project_admin`** → paso humano
-   (§2.1).
-4. **Config nuevo** en `configs/`, copiando uno existente como plantilla.
+**El dominio canónico es el de Dynamo:** `mapValues` traduce **hacia acá**, nunca al revés. El histórico
+es finito y se traduce una vez; el vocabulario sucio se paga en cada dashboard, filtro y carga futura.
 
-### 4.2 Estructura de los forms
+Catálogo de "no heredar" (medidos en migraciones reales):
 
-```
-node extract-schema.mjs --config configs/<c>.<env>.json [--only <slug>] [--lang <idioma>]
-```
+- **Códigos internos como valor de negocio** → traducir a valor legible.
+- **Nombre interno ≠ nombre del negocio** → manda el término del negocio.
+- **El mismo valor en varias formas** (`TecnicaVocal` y `Tecnica_Vocal`) → colapsar a UNO y cerrar el
+  catálogo destino.
+- **Multiplicidad emulada con opciones** → FILAS + PK compuesta (`generateOrdinal`), nunca inflar el
+  catálogo.
+- **Basura de captura que el constraint del legado dejaba pasar** (caso real: 823 de 1.065 importes eran
+  `"000000"` con un `constraint regex(., '[0-9]{5,6}')` que validaba el FORMATO) → `zeroAsEmpty` y
+  **reportar el conteo**. Un cero migrado en silencio es un dato FALSO, peor que uno ausente.
+- **Multi-valor** (string con separador) → ARRAY (`splitToArray`), §13.9.
 
-Baja el XForm del legado y produce `schema-drafts/<slug>.json` +
-`<slug>.warnings.json`. **Es un PUNTO DE PARTIDA, no el schema destino**: una
-traducción 1:1 arrastra las deformaciones de §1. Limitaciones deliberadas del
-alcance v1, todas a warnings: `relevant`, `calculate` y `constraint` **no** se
-traducen; un select alimentado por form enlazado sale **sin options** y marcado
-`linkedSource` (en Dynamo corresponde un `dataSource` de shared_resource);
-`dateTime` baja a `date`; `required` condicional baja a `false`; los repeats se
-marcan pero sus límites se fijan a mano.
+**`mapValues` vacío en un form con selects es SOSPECHOSO, no correcto.** El detector es
+`diffDraftVsBronze` (catálogo diseñado vs catálogo usado en el bronze; lo explica `xlsform-translator`):
+si arroja divergencias y `mapValues` sigue vacío, la carga mete dos vocabularios en la misma columna. Y
+**ningún `mapValues` se construye desde el catálogo del XForm sin contrastarlo con el bronze real**
+(§13.8).
 
-Si el form destino **ya existe** en Dynamo (caso frecuente: el cliente ya lo tiene
-armado), se salta esto y se corre `fetch-source-schemas.mjs` para cachear su
-schema real — que es lo que `transform.mjs` usa para validar los selects.
+Las ayudas de negocio del legado (prefill al actualizar, cálculos automáticos, reglas `relevant`/
+`calculate`) son la especificación funcional del cliente: cómo leerlas y traducirlas es de
+`xlsform-translator`.
 
-**Lo que cada aviso pide resolver** (`relevant`, `calculate`/`pulldata`, `constraint`,
-selects `linkedSource`, `choice_filter`) tiene su traducción en `forms-builder` §7 —
-en particular §7.3 para `pulldata`/`search()` → shared_resource. Ojo con un comentario
-viejo del parser (`lib/xform-parser.mjs`): dice que `conditionalDisplay` "solo soporta
-equals/not-equals contra UN campo". **Ya no es así:** hoy acepta varias condiciones con
-AND/OR y 10 operadores (`forms-builder` §3.9), así que buena parte de los `relevant`
-simples se pueden traducir; el parser simplemente todavía no lo hace.
+---
 
-**Si el cliente entrega XLSForms (`.xlsx`) en vez de acceso a KID** — hoy no hay
-entrada XLSX en el pipeline: `extract-schema.mjs` solo baja el XForm XML por la API de
-KID. Dos salidas, en este orden:
+## 7. Cadena de datos paso a paso, con gates
 
-1. Si los forms viven en KID, usá la API (es la misma definición, ya compilada).
-2. Si solo existe el `.xlsx`: compilarlo a XForm XML con `xls2xform` (paquete `pyxform`)
-   y pasarle ese XML a `parseXForm`/`buildSchemaDraft` de `lib/xform-parser.mjs`.
-   **No verificado todavía** — las columnas propias de Smap (`role::`, `pdfmap…`,
-   `key_policy`) pueden hacer fallar o advertir a `pyxform`; probalo con 2–3 XLS antes
-   de prometer un lote.
-3. Para un form suelto, a mano siguiendo `forms-builder` §7 (es lo que se hizo el
-   2026-10-07 con un XLSForm de inspección de vehículos: ~60 componentes, un lookup
-   `pulldata` resuelto contra un maestro de empleados existente).
+**QA/sandbox primero. Siempre.** PROD recién con paridad verificada en QA y autorización explícita (§1).
 
-**Con muchos forms (decenas o cientos):** antes de convertir, sacá un inventario de
-todos los XLS — tipos usados, cantidad de `relevant`/`calculate`/`pulldata`/repeats y,
-sobre todo, **el grafo de fuentes externas** (`pulldata`/`search`/`choice_filter`). Ese
-grafo decide el orden: maestros primero (con su kit R10), consumidores después. Los
-forms sin referencias externas ni lógica salen casi solos; el resto pide revisión de
-avisos. Fijá una vez por cliente la política de limpieza del XLS (obligatorios,
-solo-lectura, typos) y la tabla fuente externa → shared_resource.
+### 7.1 Preparación
 
-Con el borrador revisado, el form destino se construye con la skill
-**`forms-builder`** (tools MCP `forms_*`), no con este pipeline. `clone-project.mjs`
-solo sirve para **replicar un form que ya existe en Dynamo** con el mismo schema
-y los mismos `component_id`.
+1. **Credencial del legado** en Key Vault (§2.1) + verificar **en vivo** conteos por endpoint y paginación.
+2. **Identidad M2M del ambiente destino:** `app-dynamo-forms-m2m-<env>` (`client_credentials`, appRole
+   `Forms.Data.Write`), secret en `kv-dynamo-forms` como `forms-m2m-client-secret-<env>`. Si el ambiente
+   ya tiene M2M de forms, **se reusa**: una por ambiente.
+3. **Proyecto destino + invite de la M2M como `project_admin`** — **paso humano, por diseño.** Las RPC
+   `admin_create_project` y `admin_invite_project_member` viven en otro gateway (`pg-gateway-dynamo`,
+   dominio de auth-dynamo) donde la M2M de forms no tiene audience/appRole verificada, y es un paso raro
+   (una vez por cliente). Un global-admin corre:
+   `admin_create_project(nombre, descripción)` + `admin_invite_project_member(<email M2M>, <project_id>,
+   ARRAY['forms'], true)`, y después escribe el `project_id` en el config. El `is_admin=true` **no es
+   opcional**: `forms_admin_gate` exige project-admin, y ese gate habilita `p_skip_notifications` (§13.1).
+   **Hoy `clone-project.mjs` NO imprime este paso humano:** con `destination.projectId` vacío se cae con
+   `run-paths: …projectId es obligatorio` antes de llegar al mensaje (§14).
+4. **Config nuevo** en `configs/`, copiando uno existente.
+5. **Forms destino existentes** con `pk_field_id`, modos y analytics ya seteados (§0).
 
-### 4.3 Datos históricos — la cadena
+### 7.2 Comandos
 
 ```
-node run.mjs --config configs/<c>.<env>.json --stage all          # los 6 stages, SIN --only ni --dry-run (§0.1)
-# o, controlando cada paso (recomendado la primera vez, y la ÚNICA vía si
-# necesitás --only o --dry-run):
-node fetch-source-schemas.mjs --config ...       # cachea el schema real del destino (NO acepta --only)
-node clone-project.mjs      --config ... [--target-project-id <uuid>] [--dry-run]
+node fetch-source-schemas.mjs --config ...       # cachea el schema real del form destino (NO acepta --only)
+node clone-project.mjs      --config ... [--target-project-id <uuid>] [--dry-run]   # solo si hay que CLONAR un form existente
 node extract.mjs            --config ... [--only slug1,slug2]
+#   → comparar cada conteo del bronze con limitValue (§2.2)
 node transform.mjs          --config ... [--only ...]
 #   → REVISAR silver/<slug>.warnings.json ANTES de seguir
-node wipe.mjs               --config ... [--only ...] [--dry-run] [--reason "..."]  # ⚠️ destructivo, ver §8.1
+node widen-maxlength.mjs    --config ... [--only ...]            # sin --apply: solo mide y reporta
+node widen-maxlength.mjs    --config ... [--only ...] --apply    # sube maxLength
+node set-repeater-max.mjs   --config ... --form <slug> --group <groupId> --max <N> --apply   # si hace falta (§5.5)
+node wipe.mjs               --config ... [--only ...] [--dry-run] [--reason "..."]   # ⚠ destructivo, §12.1
 node load.mjs               --config ... [--only ...] [--dry-run] [--reset-state]
 node deactivate-legacy-inactive.mjs --config ... [--only ...] [--dry-run] [--chunk-size 500]
 node verify-parity.mjs      --config ... [--only ...] [--sample 25]
 ```
 
-**El orden `wipe → load → deactivate` importa.** `deactivate` se apoya en el
-`state/<slug>.json` que escribe `load.mjs` (`endpoint:legacyKey → responseId`):
-es el único puente entre la clave del legado y el id real de la respuesta, así
-que **no puede correr antes de load**.
+**Cadena recomendada:** `transform → widen-maxlength (sin --apply, después --apply) → set-repeater-max
+si hace falta → wipe → load → deactivate → verify`. `widen-maxlength` es obligatorio en la práctica: una
+fila con texto más largo que el `maxLength` del campo es **rechazada** (`FIELD_MAX_LENGTH_EXCEEDED`,
+P0005) y en un caso real dejó 26 registros afuera.
 
-Qué mira cada gate antes de pasar al siguiente:
+**El orden `wipe → load → deactivate` importa.** `deactivate` se apoya en `state/<slug>.json` de load
+(`endpoint:legacyKey → responseId`), el único puente entre la clave del legado y el id real de la
+respuesta: no puede correr antes de load.
+
+### 7.3 Gates
 
 | Después de | Verificar |
 |---|---|
-| `extract` | conteos por endpoint coinciden con lo que el cliente/el legado dice tener |
-| `transform` | `*.warnings.json`: valores sin traducción, selects fuera de catálogo, truncados de repeater, ordinales |
-| `wipe` | que el conteo sea **el esperado** — un número inesperadamente alto significa que el filtro de origen no está haciendo lo que creés |
-| `load` | `N ok, M skip, 0 fail`. Un `fail` se lee del state, no se ignora |
-| `deactivate` | el conteo de bajas coincide con el del legado |
-| `verify-parity` | conteos **y** muestra de valores (§6) |
+| `extract` | conteos por endpoint coinciden con lo que el cliente dice tener **y son < `limitValue`** |
+| `transform` | `*.warnings.json`: valores sin traducción, selects fuera de catálogo, truncados de repeater, ordinales, `pk_field_id` presente en `derivedFields`/`fieldMapping` |
+| `widen-maxlength` | reporte sin componentes por encima de su `maxLength` (después de `--apply`) |
+| `wipe` | conteo **esperado**; un número inesperadamente alto = el filtro no hace lo que creés. Buscar la línea `⚠ no se pudo listar…` (§12.1) |
+| `load` | `N ok, M skip, 0 fail`. Un `fail` se lee del state, no se ignora (incluye P0007, §8.3) |
+| `deactivate` | el conteo de bajas coincide con el del legado (con la salvedad de §12.4) |
+| `verify-parity` | conteos **y** muestra (§9) |
 
-### 4.4 Roles y plantillas de tarea
+### 7.4 Roles y plantillas de tarea
 
 ```
 node clone-project-roles.mjs --config configs/<c>.<env>.json --plan configs/<c>-roles.<env>.json [--dry-run]
 ```
 
-El `--plan` es un JSON aparte con `roles[]`, `userRoles[]` (`email` + `roles[]`) y
-`taskTemplates[]` (por **título** de form origen/destino, porque el clon no
-preserva uuids). Es **idempotente y aditivo**: busca por clave natural (rol por
-`name`, asignación por `(user_id, role_id)`, plantilla por `title`) y solo crea lo
-que falta; **nada se borra**.
+El `--plan` es un JSON aparte con `roles[]`, `userRoles[]` (`email` + `roles[]`) y `taskTemplates[]` (por
+**título** de form origen/destino, porque el clon no preserva uuids). Busca por clave natural (rol por
+`name`, asignación por `(user_id, role_id)`, plantilla por `title`): **crea lo que falta y actualiza las
+plantillas existentes por título**; nunca borra roles ni asignaciones.
 
-Por qué importa: un proyecto clonado sin `roles`/`user_roles` **no puede producir
-ni reclamar tareas de pool** — la RLS de `tasks` exige que el reclamante tenga
-fila en `user_roles` para el `assigned_role_id` de la tarea, y ese campo solo se
-puebla si la plantilla trae `assignee_role_id` o un componente `role`.
-
-Para ajustes puntuales (sin plan) hoy también hay tools MCP: `forms_create_project_role`,
-`forms_set_user_role`, `forms_set_form_role` (rol exigido por un form) y
-`forms_create_task_template` — ver `forms-builder` §4.2 y §4.9. El script sigue siendo
-el camino para un proyecto entero porque es declarativo e idempotente.
-
-Gotcha: el trigger `insert_user_roles_for_proyect_admin` asigna **automáticamente**
-todo rol nuevo a TODOS los project-admins del proyecto. El plan explícito de
-`userRoles` sigue siendo útil (deja el estado declarado e idempotente), pero no te
-sorprendas si ya están asignados.
+Por qué importa: un proyecto sin `roles`/`user_roles` no puede producir ni reclamar tareas de pool (la
+RLS de `tasks` exige fila en `user_roles` para el `assigned_role_id`). Para ajustes puntuales hay tools
+MCP: `forms_create_project_role`, `forms_set_user_role`, `forms_set_form_role`,
+`forms_create_task_template` (ver `forms-builder`); el script sigue siendo el camino para un proyecto
+entero. El trigger `insert_user_roles_for_proyect_admin` asigna automáticamente todo rol nuevo a todos los
+project-admins.
 
 ---
 
-## 5. Promoción a PROD
+## 8. Idempotencia y comportamiento de la RPC
 
-Hay **dos formas** de tener el proyecto en producción, y la elección condiciona
-todo lo que venga después (§2):
-
-### 5.1 Ruta 1 — re-correr el pipeline contra PROD (preferida cuando se puede)
-
-Config nuevo `<cliente>-<legado>.prod.json` (mismo `client`, `environment:
-"prod"`, `projectId` de PROD, M2M de PROD) y la misma cadena de §4.3. `runs/` se
-namespacea solo, así que el state de QA **no** contamina PROD.
-
-Ventaja enorme: el destino queda poblado por el **camino A**, o sea que
-`verify-parity.mjs` y los backfills funcionan con el matcher simple.
-
-⚠️ **`wipe.mjs` contra PROD es el momento de máximo riesgo.** Ver §8.1.
-
-### 5.2 Ruta 2 — promover un proyecto entero QA/sandbox → PROD
-
-Se usa cuando el **diseño** vivo (forms, shared_resources, modos) está en el
-proyecto de QA y PROD tiene una versión vieja que hay que reemplazar.
-`promote-esm-qa-to-prod.mjs` es la **plantilla de referencia**: tiene ids
-hardcodeados de un caso concreto, así que para un cliente nuevo se copia y se
-reescriben las constantes — pero **la estructura se respeta tal cual**, porque
-cada pieza resuelve un problema real:
+### 8.1 `client_local_id`
 
 ```
-node promote-<cliente>-qa-to-prod.mjs delete --dry-run
-node promote-<cliente>-qa-to-prod.mjs delete --confirm      # requiere autorización nombrada
-node promote-<cliente>-qa-to-prod.mjs create --dry-run
-node promote-<cliente>-qa-to-prod.mjs create --confirm      # resumable
+clientLocalId(seed, formSlug, `${endpoint.path}:${legacyKey}`)
+   seed = form.clientLocalIdSeed ?? config.clientLocalIdSeed ?? config.client
+   ns   = uuidv5(`${seed}:${formSlug}`, LEGACY_MIGRATION_ROOT_NAMESPACE)
 ```
 
-Lo que hay que preservar al adaptarlo:
+`submit_offline_form_response` es idempotente por `(client_local_id, user_id, form_id)`: un reintento del
+mismo registro nunca duplica fila, y una corrida cortada se reanuda sola. Tres detalles que, si se
+olvidan en un script que recalcula la fórmula, hacen que matchee **cero** filas en silencio:
 
-1. **Los ids a borrar van CONGELADOS en el script**, leídos en vivo una vez y
-   revisados con quien autoriza. No se releen en la corrida: un drift posterior
-   en PROD cambiaría el alcance del borrado en silencio.
-2. **Shared resources primero, forms después** (al borrar): el recurso depende de
-   un form; borrar el form antes deja metadata huérfana o rompe el RPC de delete.
-3. **Tiers de dependencia al crear.** Los forms se crean por capas: maestros sin
-   dependencias → sus shared_resources → los forms que los consumen → sus
-   recursos → etc. Un form que se auto-referencia (consume el recurso que él
-   mismo alimenta) necesita un **paso de patch posterior** (`patchSelfRef`).
-4. **Remapeo de `resourceId` por reemplazo de texto plano** sobre el JSON del
-   schema (`JSON.stringify` + `split/join` del uuid viejo por el nuevo). Es más
-   simple y más robusto que caminar el árbol de componentes, y es seguro porque un
-   uuid v4 no colisiona por accidente con otra substring.
-5. **Lo que el script NO puede remapear: `form_mode_config.targetFormId`,
-   `pk_field_id` y `has_analytics`.** Esos tres son UPDATE directo a la tabla (RLS),
-   no RPCs del allowlist M2M — **esa pasada la hace el agente por MCP**
-   (`forms_set_form_mode`, `forms_set_form_pk`, `forms_set_form_analytics`) DESPUÉS
-   de que los forms ya existen en PROD. Si te olvidás, los forms de
-   activación/desactivación apuntan a forms del proyecto viejo.
-6. **State resumable** (`formIdMap`, `resourceIdMap`, `selfRefPatched`) escrito
-   después de **cada** objeto creado.
+1. la semilla **no es siempre `config.client`**: `form.clientLocalIdSeed` y `config.clientLocalIdSeed` la
+   pisan, en ese orden;
+2. la clave legada **no es el `prikey` pelado**, es `endpoint.path:prikey`;
+3. `endpoint.path` sale de `form.endpoints[]`, **no de `sourceFormId`**.
 
-Después van los datos:
+**⚠ En `main`, `expectedClientLocalId` (usado por `verify-parity`, los backfills y el matcher C) solo mira
+la semilla de la RAÍZ** y no la de por form. Con un form que tenga `clientLocalIdSeed` propio, esos
+scripts calculan otro id y no encuentran nada. No los uses sobre un form así hasta que entre
+`clientLocalIdSeedFor` (§4.3, §14).
 
-```
-node migrate-<cliente>-responses-qa-to-prod.mjs --dry-run | --confirm
-node migrate-<cliente>-blobs-qa-to-prod.mjs     --dry-run | --confirm
-```
+### 8.2 Cuándo y por qué cambiar la semilla
 
-- **`response_data` viaja TAL CUAL** — origen y destino hablan el mismo idioma de
-  componentes (mismos `component_id`), así que no hay transformación; por eso NO
-  se reusa `load.mjs`.
-- **Solo respuestas activas.** Las inactivas del origen son generaciones viejas
-  de recargas y bajas legítimas — promoverlas multiplica el volumen de PROD con
-  basura histórica (medido en un caso real: 24.415 filas inactivas contra 5.621
-  activas; quitar el filtro habría **insertado 20.602 filas de basura sin error**,
-  porque los forms sin `pk_field_id` no tienen nada que las frene).
-- **`p_skip_notifications: true` SIEMPRE** (§9.1), y verificar que el proyecto
-  destino no tenga `task_templates` activas (`forms_list_task_templates` →
-  `count:0`) para que el trigger de tareas tampoco genere tareas fantasma.
-- **`migrate-blobs` es obligatorio si el origen tenía adjuntos**: `response_data`
-  copiado arrastra URLs `stdynamoforms<qa>.blob.core.windows.net` a producción.
-  El script las detecta **por shape del valor** (`{files:[url]}` para
-  `image_single`, string plano para `signature`), baja el binario de QA con una
-  SAS de lectura (`POST /api/storage/download-url`), lo sube a PROD
-  (`POST /api/storage/upload-url` → `PUT`) y parchea **solo** esos campos con
-  `patch_offline_response_data`.
+Cambiar la semilla **fuerza INSERT en vez de reactivar**. Es un escape, no la solución, y **deja las
+filas viejas huérfanas** (darlas de baja y documentar por qué). Hace falta cuando:
 
-### 5.3 Defectos conocidos de los scripts de promoción (arreglar antes de reusar)
+- **(a)** la fila vieja está **activa** bajo **otra** identidad M2M: el lookup de idempotencia filtra por
+  `user_id`, la RPC no la reconoce y choca con `23505` (`idx_form_responses_client_local_id` es UNIQUE
+  GLOBAL);
+- **(b)** la carga vieja tiene la **PK lógica en NULL** (§8.4): la reactivación es un UPDATE y la PK solo
+  se calcula en INSERT (R3).
 
-Medidos, documentados en `docs/plans/migracion-completa-sandbox-a-prod-esm.md`:
+Con `p_reactivate_if_inactive=true` (load lo manda siempre), una fila **inactiva** de otra identidad **sí**
+se reactiva y se reasigna (migración `20260903180000_offline_response_cross_identity_reactivation`); solo
+una fila **activa** de otro dueño sigue dando 23505.
 
-- **`select` sin paginar trunca en 5.000 filas sin error ni warning.** Cualquier
-  corrida futura debe usar `selectAllPaged` de `lib/backfill-attachment.mjs`.
-- **El filtro de activas está hardcodeado**, no es un flag. Correcto por default;
-  si alguna vez hay que promover filas puntuales, la vía segura es un
-  `--only-ids <archivo.json>` explícito con falla ruidosa si un id no existe —
-  **nunca** quitar el filtro.
-- **No sobrescribe, y no puede.** `submit_offline_form_response` sobre una fila
-  **activa** devuelve el id **sin tocar nada** (`noop`); `p_reactivate_if_inactive`
-  solo actúa sobre filas **inactivas**, y en ese camino **reemplaza `response_data`
-  entero** (no mergea). Sobrescribir de verdad exigiría una migración de DB nueva.
-- **El `data-state/` del promote NUNCA se borra**: es el único puente
-  `sourceResponseId → prodResponseId` del que depende el matcher C (§7.3). Si hay
-  que re-correr, se copia a un `--promote-run` aparte.
+### 8.3 Resultados de la RPC y efectos de la PK lógica
+
+`submit_offline_form_response_with_outcome` devuelve `created / reactivated / noop`:
+
+- **Fila activa con ese `client_local_id`** → `noop` (devuelve el id sin tocar nada). **No sobrescribe y
+  no puede.**
+- **Fila inactiva propia** → `reactivated`: **reemplaza `response_data` entero** (no mergea) y no toca
+  `form_attachments`.
+- **Fila inexistente** → `created`.
+
+**⚠ Efecto lateral destructivo de la PK lógica sobre filas nativas.** `handle_form_response_pk()`
+(trigger `handle_pk_before_insert`, creado en `db/migrations/20260425000000_initial_schema.sql`; definición
+vigente en `20261007350000_forms_pk_conflict_message_en_error_message.sql`), en el modo por
+defecto `version`: **cada INSERT con PK no vacía desactiva TODA fila activa del form con la misma PK
+(nativas incluidas) y rechaza sus tareas pendientes o en progreso**, sin error. Cargar sobre un form con
+`pk_field_id` que **ya tiene respuestas nativas** pisa a las nativas vigentes. **Antes de cargar, medí el
+cruce de PKs migradas contra las nativas activas.**
+
+El modo opcional `pk_conflict_mode = reject_unless_edit` (migración `20261007100000_forms_pk_conflict_policy`)
+hace que la colisión se **rechace con P0007**. `load.mjs` la cuenta como `fail`; la mitigación es decidir
+por fila (no reintentar a ciegas): ver el manejo de P0007 y `--reintentar-conflictos` en
+`cargar-historia-kid-2026.mjs` (§10.5).
+
+### 8.4 La PK derivada que no viaja — el fallo más silencioso
+
+Si el `pk_field_id` del form destino es un `info_text` con `dynamicContent`, su valor lo arma el
+navegador. `submit_offline_form_response` no renderiza nada: inserta el `responseData` que recibe.
+`handle_form_response_pk()` hace `NEW.response_data ->> pk_field_id` y, si es NULL o vacío, retorna
+`NEW` **sin ninguna lógica de unicidad**: la fila entra igual, sin `logical_pk_value`, sin deduplicar y
+**sin error**. Una migración entera puede cargarse "exitosamente" con la PK de todos sus registros en
+NULL. → `derivedFields` (§5.8) y **verificar `logical_pk_value` poblado** tras cargar. Sin `pk_field_id`
+seteado en el form (no viaja con `clone-project`, §4.1), tampoco hay PK lógica.
 
 ---
 
-## 6. Verificación de paridad
+## 9. Verificación de paridad
 
-**Una carga no está terminada hasta que la paridad está verificada contra el
-legado EN VIVO.** No contra el bronze cacheado (eso verifica el pipeline contra sí
-mismo), no contra el log de la corrida.
+**Una carga no está terminada hasta que la paridad está verificada contra el legado EN VIVO.** No contra
+el bronze cacheado (verifica el pipeline contra sí mismo) ni contra el log de la corrida.
 
-### 6.1 Destino poblado por carga directa → `verify-parity.mjs`
+### 9.1 Destino poblado por carga directa — `verify-parity.mjs`
 
-```
-node verify-parity.mjs --config configs/<c>.<env>.json [--only <slugs>] [--sample 25]
-```
+Compara por form: (1) **conteos** — extracción FRESCA del legado vs `form_responses` activas en destino
+(lectura por `bi_reader`); (2) **muestra de valores** — re-aplica el `fieldMapping` sobre el registro
+fresco con el motor real (`lib/parity-compare.mjs`) y compara campo a campo, matcheando por
+`client_local_id`. Reporte a `runs/<runKey>/parity/`, exit 1 si hay discrepancias.
 
-Compara, por form: (1) **conteos** — extracción FRESCA del legado (re-pega a la
-API ahora mismo) vs `form_responses` activas en destino, leídas read-only por
-`bi_reader`; (2) **muestra de valores** — re-aplica el `fieldMapping` sobre el
-registro fresco y compara campo a campo contra el `response_data` real, matcheado
-por `client_local_id` determinístico. Reporte a `runs/<runKey>/parity/`, exit code
-1 si hay discrepancias.
+**Límites actuales (no son los de versiones viejas):**
 
-⚠️ **Dos limitaciones reales de este script**: (a) su copia inline del motor de
-`fieldMapping` quedó vieja — le faltan `splitToArray`, `numericDivide`,
-`zeroAsEmpty` y `fieldPrefix`, así que reporta como "mismatch" campos que el
-pipeline transforma a propósito; (b) calcula el `client_local_id` con
-`config.client` y **no honra `clientLocalIdSeed`**, así que contra un config con
-seed propio la muestra da "no encontrado en destino" para todo. Si vas a confiar
-en su muestra, arreglá esas dos cosas primero (importar `lib/field-mapping.mjs` y
-usar `expectedClientLocalId`) — el conteo sí es confiable.
+- **(a) El conteo** compara **filas KID crudas** (sin dedupe, sin `excludeWhen`, sin bajas) contra
+  **todas** las respuestas activas del form, **nativas incluidas**. Un form con `dedupeLatestPerGroup`,
+  `excludeWhen`, `legacyStatus` o actividad real de usuarios **siempre** da MISMATCH (regla R8 del maestro
+  de clientes): separá las nativas (`submitted_offline=false`) a mano.
+- **(b) La muestra** da "no encontrado" para filas que perdieron en el dedupe y para forms con
+  `clientLocalIdSeed` por form (§8.1). No aplica dedupe, ordinal, derivados ni repetidores.
+- **(c)** Un "0 mismatches" con ambos lados vacíos **no prueba nada** (R1): medí el **% de llenado por
+  campo**.
 
-### 6.2 Destino poblado por promoción → `verify-prod-promote-parity.mjs`
+### 9.2 Destino poblado por promoción — `verify-prod-promote-parity.mjs`
 
 ```
 node verify-prod-promote-parity.mjs --config configs/<c>.prod.json \
   --via-promote configs/<c>.qa-sandbox.json [--only <slugs>] [--sample 25]
 ```
 
-`verify-parity.mjs` contra un destino promovido **reporta "todo faltante" sin que
-falte nada** (matchea por la fórmula del legado y toma el `destinationFormId` del
-config: las dos premisas son falsas ahí). Este script hace la misma pregunta por
-el camino correcto — recorre el linaje completo (§7.3) — y compara tres cosas:
+`verify-parity.mjs` contra un destino promovido **reporta "todo faltante" sin que falte nada** (matchea
+por la fórmula del legado y toma el `destinationFormId` del config: las dos premisas son falsas ahí).
+Este script recorre el linaje (§11.4) y compara: **conteos** (filas del legado y cuántas siguen vigentes
+según `legacyStatus` vs filas vivas en PROD), **cobertura** (en qué eslabón se pierde cada fila:
+`sinSandbox`, `sinPromote`, `sinFilaProd`, `inactiva`, y cuántas filas de PROD no las explica ninguna
+fila del legado: las nativas) y **valores** (muestra con el motor real). Es 100% solo lectura.
 
-- **conteos**: filas del legado (y cuántas siguen vigentes según `legacyStatus`)
-  vs filas vivas en PROD;
-- **cobertura**: en qué eslabón se pierde cada fila que no llegó (`sinSandbox`,
-  `sinPromote`, `sinFilaProd`, `inactiva`), **y** cuántas filas de PROD no las
-  explica ninguna fila del legado (las nativas del cliente);
-- **valores**: muestra contra el registro fresco, usando el motor **real** de
-  `lib/field-mapping.mjs`.
+### 9.3 Fabric
 
-Es 100% solo lectura (GET al legado + `select` por el data-plane).
-
-### 6.3 Verificación vía Fabric
-
-El notebook Bronze de `fabric-dynamo` lee **siempre `pg-dynamo-prod`**, sin
-importar el stage de Fabric (decisión explícita y documentada). Un proyecto clon
-que vive en `pg-dynamo-qa` es **estructuralmente invisible** para Fabric. Para QA,
-`verify-parity.mjs` es el sustituto aceptado; para PROD sí aplica verificar además
-por el SQL Analytics Endpoint.
+El notebook Bronze de `fabric-dynamo` lee **siempre `pg-dynamo-prod`**, sin importar el stage. Un proyecto
+que vive en `pg-dynamo-qa` es **estructuralmente invisible** para Fabric: para QA, `verify-parity.mjs` es
+el sustituto aceptado; para PROD, verificar además por el SQL Analytics Endpoint. (Estado vivo no
+verificable por código: confirmar que Bronze siga leyendo solo `pg-dynamo-prod`.)
 
 ---
 
-## 7. Backfill de adjuntos (fotos, firmas, evidencia)
+## 10. Promoción QA → PROD (plantilla de un cliente)
 
-La API tabular del legado no devuelve binarios, **pero cada fila suele traer la
-URL del adjunto**, descargable con la MISMA credencial Basic del pipeline de
-datos. Eso convierte "no se puede" en "no está automatizado todavía".
+Hay **dos formas** de tener el proyecto en producción; la elección condiciona todo lo posterior (§11.4):
 
-### 7.1 Diagnóstico primero — `check-field-coverage.mjs` (solo lectura)
+- **Ruta 1 — re-correr el pipeline contra PROD (preferida).** Config nuevo `<cliente>-<legado>.prod.json`
+  (mismo `client`, `environment:"prod"`, `projectId` de PROD, M2M de PROD) y la misma cadena de §7.2, **con
+  `--confirm-prod-write <projectId>`**. `runs/` se namespacea solo. El destino queda poblado por el camino
+  A, así que `verify-parity` y los backfills usan el matcher simple. `wipe` contra PROD es el momento de
+  máximo riesgo (§12.1).
+- **Ruta 2 — promover un proyecto entero QA/sandbox → PROD.** Para cuando el **diseño** vivo (forms,
+  shared_resources, modos) está en QA y PROD tiene una versión vieja a reemplazar.
+
+### 10.1 Los tres caminos de poblado — no son intercambiables
+
+| Camino | Cómo | `client_local_id` | Matcher posterior |
+|---|---|---|---|
+| **A. Carga directa** (`extract→transform→load`) | Pipeline base | `uuidv5(legacyKey, ns(seed, slug))` (§8.1) | **B** (recalcular) o **A** (clave de negocio) |
+| **B. Promoción** entre proyectos Dynamo | `promote` + `migrate-responses` | `uuidv5("<prodFormId>:<sourceResponseId>", NS_promote)`, **sin relación con la clave del legado** | **C** (linaje, `--via-promote`) |
+| **C. Captura nativa** (usuarios reales) | SPA / MCP | **NULL** | ninguno: estas filas **no se tocan nunca** |
+
+Correr el matcher B contra un proyecto poblado por promoción **matchea 0 filas y no da error**.
+
+### 10.2 Cómo se promueve (`promote-esm-qa-to-prod.mjs` es la plantilla)
+
+Tiene ids hardcodeados de un caso: para otro cliente se copia y se reescriben las constantes, **respetando
+la estructura**:
 
 ```
-node check-field-coverage.mjs --config configs/<c>.prod.json \
-  --via-promote configs/<c>.qa-sandbox.json \
-  --slug <slug> --field-id comp-XXX --kid-field <ColumnaLegado> \
-  --matcher business|lineage
+node promote-<cliente>-qa-to-prod.mjs delete --dry-run
+node promote-<cliente>-qa-to-prod.mjs delete --confirm      # autorización nombrada
+node promote-<cliente>-qa-to-prod.mjs create --dry-run
+node promote-<cliente>-qa-to-prod.mjs create --confirm      # resumable
 ```
 
-**Los seis argumentos son OBLIGATORIOS**, `--via-promote` incluido — también con
-`--matcher business`, donde el linaje no se usa para matchear pero sí para
-resolver el `destinationFormId` vivo (§9.3): `loadPromoteLineage` corre siempre,
-antes de bifurcar por matcher. Falta uno ⇒ `exit 1`. Acepta además
-`--promote-run <dir>` y `--include-inactive`. No tiene `--dry-run` ni
-`--limit`: es read-only por construcción, no hay nada que ensayar.
+1. **Ids a borrar CONGELADOS** en el script, leídos en vivo una vez y revisados con quien autoriza.
+2. **Shared resources primero, forms después** (al borrar).
+3. **Tiers de dependencia al crear:** maestros sin dependencias → sus shared_resources → forms
+   consumidores → sus recursos. Un form que se auto-referencia necesita un paso de patch posterior
+   (`patchSelfRef`).
+4. **Remapeo de `resourceId` por reemplazo de texto plano** sobre el JSON del schema
+   (`JSON.stringify` + `split/join` del uuid viejo por el nuevo).
+5. **Fuente de los forms:** `create` **no lee QA en vivo**: lee `runs/<promote>/qa-forms-source.json`
+   (array de forms de QA con `id`, `title`, `schema`, …), capturado **a mano antes** (ej. `forms_list_forms`
+   + `forms_get_form` por MCP). Ningún script lo genera. Congelalo junto con la lista de ids a borrar.
+6. **State resumable** (`formIdMap`, `resourceIdMap`, `selfRefPatched`) escrito tras **cada** objeto.
+7. **Lo que el script NO remapea:** `form_mode_config.targetFormId`, `pk_field_id`, `has_analytics` (y
+   carpeta y roles del form). Son UPDATE directo a tabla, no RPC del allowlist M2M: **esa pasada la hace el
+   agente por MCP** (`forms_set_form_mode`, `forms_set_form_pk`, `forms_set_form_analytics`,
+   `forms_set_form_role`) **después** de que los forms existen en PROD y **antes** de cargar respuestas.
+   Si te olvidás, los forms de activación/desactivación apuntan al proyecto viejo y la carga entra sin PK.
 
-⚠️ **Hardcode de cliente**: en `--matcher business` la clave de negocio del lado
-del legado es la columna **`identificacion`**, escrita literal en el script
-(`row.identificacion`) — `--kid-field` es el campo del ADJUNTO, no la clave.
-Para un legado cuya PK lógica se llame distinto hay que editar esa línea; no hay
-flag.
+### 10.3 Datos de la promoción
 
-Reporta, sin escribir nada: filas del legado con el campo no vacío → cuántas
-resuelven una `form_response` viva → de esas, cuántas están **vacías** (el gap
-real) vs **ya pobladas** → y de las pobladas, cuántas tienen fila en
-`form_attachments` (lectura OK) vs **cuántas NO** (el caso "foto cargada pero
-rota", 403 al leer). Ese tercer número es un bug distinto y **no se arregla con
-un backfill normal** — el campo ya está poblado, así que la guarda de idempotencia
-lo saltea.
+```
+node migrate-<cliente>-responses-qa-to-prod.mjs --dry-run | --confirm
+node migrate-<cliente>-blobs-qa-to-prod.mjs     --dry-run | --confirm
+```
 
-### 7.2 El pipeline de 5 pasos (`lib/backfill-attachment.mjs`)
+- **`response_data` viaja TAL CUAL** (mismos `component_id`): no hay transformación y por eso no se
+  reusa `load.mjs`.
+- **Solo respuestas activas** (filtro hardcodeado, correcto por default). Las inactivas son generaciones
+  viejas y bajas legítimas: medido, 24.415 inactivas contra 5.621 activas; quitar el filtro habría
+  insertado 20.602 filas de basura sin error. Si hay que promover filas puntuales: **no hay flag para
+  eso** (el script solo acepta `--dry-run`/`--confirm`); al copiar la plantilla, agregá un filtro explícito
+  por lista de ids con falla ruidosa si un id no existe, **nunca** quites el filtro de activas.
+- **`p_skip_notifications: true` SIEMPRE** (§13.1), y verificar que el proyecto destino no tenga
+  `task_templates` activas (`forms_list_task_templates` → `count:0`) para no generar tareas fantasma.
+- Usa `selectAllPaged` (ya no hay truncado silencioso de 5.000 en este script).
+- **`migrate-blobs` es obligatorio si el origen tenía adjuntos:** detecta por **forma del valor**
+  (`{files:[url]}` para imagen, string plano para firma), baja el binario de QA con SAS de lectura
+  (`POST /api/storage/download-url`), lo sube a PROD (`POST /api/storage/upload-url` → `PUT`) y parchea
+  solo esos campos con `patch_offline_response_data`.
+- **El `data-state/` del promote NUNCA se borra:** es el único puente `sourceResponseId →
+  prodResponseId` del matcher C. Para re-correr, copiarlo a un `--promote-run` aparte.
+- `destinationFormId` del config queda **obsoleto** tras promover (§13.3).
 
-Por cada ítem ya matcheado:
+### 10.4 Lo que no sobrescribe
+
+La promoción no sobrescribe filas activas (`noop`, §8.3). Sobrescribir de verdad exigiría una migración
+de DB nueva; el patrón existente es desactivar + reenviar con el mismo `client_local_id` (§12.2).
+
+### 10.5 Plantilla de carga con fases: `cargar-historia-kid-2026.mjs`
+
+No es una herramienta genérica (es de un cliente), pero es **el patrón a copiar** cuando una carga toca un
+form con PK y respuestas nativas: dry-run por defecto, fases explícitas, **precondiciones duras** (exit 2)
+antes de escribir, **canarios** antes del lote, state por `client_local_id`, **nunca**
+`p_reactivate_if_inactive`, y manejo de P0007 por fila (`--reintentar-conflictos`). Citarlo como patrón;
+copiarlo y editarlo, no ejecutarlo tal cual.
+
+---
+
+## 11. Adjuntos (fotos, firmas, evidencia)
+
+La API tabular del legado no devuelve binarios, **pero cada fila suele traer la URL del adjunto**,
+descargable con la MISMA credencial Basic.
+
+### 11.1 Diagnóstico primero (a mano)
+
+`check-field-coverage.mjs` **no está en `main`** (§4.3). Medir a mano antes de backfillear: filas del
+legado con el campo no vacío → cuántas resuelven una `form_response` viva → cuántas están **vacías** (el
+gap real) vs **ya pobladas** → y de las pobladas, cuántas tienen fila en `form_attachments` (OK) vs
+**cuántas NO** ("foto cargada pero rota", 403 al leer). Ese último caso es un bug distinto y **no se
+arregla con un backfill normal**: el campo ya está poblado y la guarda de idempotencia lo saltea.
+
+### 11.2 El pipeline de 5 pasos (`lib/backfill-attachment.mjs`)
 
 1. **GET** del binario en el legado con Basic Auth.
 2. **`POST /api/storage/upload-url`** (M2M) → SAS de escritura.
 3. **`PUT`** del binario al SAS (`x-ms-blob-type: BlockBlob`, `If-None-Match: *`).
-4. **`submit_form_attachment`** → registra el adjunto en `form_attachments`
-   (auditoría real).
-5. **`patch_offline_response_data`** → `response_data[fieldId] = { files: [url] }`
-   (el RPC del paso 4 **no** escribe esto solo).
+4. **`submit_form_attachment`** → registra el adjunto en `form_attachments`.
+5. **`patch_offline_response_data`** → escribe `response_data[fieldId]`. Desde
+   `db/migrations/20261008000000_submit_form_attachment_response_data_merge.sql` el paso 4 **puede** mergear
+   `response_data` en campos `file_*`/`image_*`, pero solo con prueba de upload (ticket redimido) y si no,
+   es no-op silencioso: el backfill no depende de eso y siempre hace el paso 5.
 
-`purpose` importa: `'signature'` **exige `image/png`** server-side; `'image'` para
-`image_single`. Verificá el content-type real del legado antes (en un caso real,
-2794/2794 firmas eran PNG, así que el contrato se cumplía sin conversión).
+`purpose`: `'signature'` **exige `image/png`** server-side; `'image'` para `image_single`. Verificá el
+content-type real del legado antes.
 
-### 7.3 Los tres matchers — elegir mal significa escribirle la foto a otra persona
+### 11.3 Forma del valor por tipo de campo
+
+| Tipo | Valor en `response_data` |
+|---|---|
+| `image_*`, `file_*` | `{ "files": ["<url>"] }` |
+| **`signature`** | `"<url>"` (**string plano**) |
+
+**⚠ Bug vigente en `main`:** `lib/backfill-attachment.mjs` escribe la forma de imagen `{files:[url]}`
+**también para `purpose:'signature'`**. El renderer (`FormRenderer.tsx`) solo le pasa al campo de firma
+valores `string`, así que la firma backfilleada **se ve vacía al editar** la respuesta (y si es
+obligatoria, obliga a volver a firmar). El arreglo existe solo sin commitear (§4.3). **No corras un
+backfill de firmas hasta que entre el fix**, o corregí la forma a mano después.
+
+### 11.4 Matchers — elegir mal es escribirle la foto a otra persona
 
 | Matcher | Cuándo | Cómo |
 |---|---|---|
-| **A — clave de negocio** (`buildLogicalPkIndex`) | El form tiene PK lógica única (cédula, identificación) y el destino tiene `logical_pk_value` poblado | Índice `logical_pk_value → response`. Si hay varias filas para la misma clave, gana la **más reciente** y el resto queda intacto |
-| **B — `client_local_id` recalculado** (`buildItemsByClientLocalId`) | El destino se cargó **directo desde el legado** y no hay clave de negocio única (una persona tiene N filas) | Recalcula `expectedClientLocalId` contra el **mismo bronze cacheado** que alimentó la carga |
-| **C — linaje de promoción** (`buildItemsByPromoteLineage`, `--via-promote`) | El destino se pobló **por promoción** de otro proyecto | Cadena de 3 saltos, determinística |
+| **A — clave de negocio** (`buildLogicalPkIndex`) | El form tiene PK lógica única y `logical_pk_value` poblado | Índice `logical_pk_value → response`; con varias filas para la misma clave gana la **más reciente** |
+| **B — `client_local_id` recalculado** (`buildItemsByClientLocalId`) | El destino se cargó **directo** y no hay clave única | Recalcula `expectedClientLocalId` contra el **mismo bronze cacheado** que alimentó la carga |
+| **C — linaje de promoción** (`buildItemsByPromoteLineage`, `--via-promote`) | El destino se pobló **por promoción** | Cadena de 3 saltos, determinística |
 
-La cadena del matcher C:
+Cadena del matcher C:
 
 ```
-prikey (bronze del legado)
-  → clientLocalId(seed_sandbox, slug, 'ENDPOINT:prikey')     [fórmula de transform.mjs]
-  → form_response del SANDBOX con ese client_local_id        [LECTURA del proyecto origen]
-  → data-state/<sandboxFormId>.json[<sandboxResponseId>].responseId   [registro del promote]
+prikey (bronze) → clientLocalId(seed_sandbox, slug, 'ENDPOINT:prikey')        [fórmula de transform.mjs]
+  → form_response del SANDBOX con ese client_local_id                          [lectura del proyecto origen]
+  → data-state/<sandboxFormId>.json[<sandboxResponseId>].responseId            [registro del promote]
   → form_response REAL de PROD
 ```
 
-Todo **fail-closed**: un archivo ausente o un form sin mapear es **error**, no
-default silencioso — seguir significaría escribir adjuntos en la fila equivocada
-de producción. Y si dos filas del legado resuelven la MISMA response de destino,
-**aborta** (la segunda pisaría el adjunto de la primera).
+Todo **fail-closed**: un archivo ausente o un form sin mapear es **error**, no default. Si dos filas del
+legado resuelven la MISMA response destino, **aborta**. **A vs C:** A es inmune al churn de `prikey`
+(medido: 25 de 227 respuestas de PROD no se alcanzaban desde el `prikey` actual y el linaje las habría
+perdido en silencio). `backfill-photos.mjs` corre **A y C y los cruza**: si resuelven responses distintas,
+**aborta**.
 
-**Matcher A vs C, cuándo A es mejor:** A es inmune al churn de `prikey` del legado
-(un mismo `prikey` no es estable entre extracts; la misma persona puede tener
-`client_local_id` distinto entre corridas históricas). En un caso medido, 25 de
-227 respuestas de PROD no se alcanzaban desde el `prikey` actual, y el linaje las
-habría perdido en silencio. `backfill-photos.mjs` resuelve esto corriendo **los
-dos matchers y cruzándolos**: si para una misma fila resuelven responses
-distintas, **aborta**.
+**`--via-promote` es obligatorio cuando el destino se pobló por promoción:** (1) el `destinationFormId`
+del config está obsoleto (el form real sale del `formIdMap` del promote: el matcher lo toma de ahí y
+loguea la discrepancia); (2) el `client_local_id` destino vive en el namespace del promote.
 
-**`--via-promote` es obligatorio** cuando el destino se pobló por promoción — y
-los scripts nuevos lo exigen explícitamente. Resuelve dos cosas a la vez:
+### 11.5 La guarda de idempotencia — manda la DB, no el archivo de estado
 
-1. **El `destinationFormId` del config queda OBSOLETO** tras una promoción (declara
-   el form del proyecto viejo, que en el proyecto vivo tiene 0 respuestas). El form
-   real sale del `formIdMap` del promote — **el matcher lo toma de ahí, nunca del
-   config**, y loguea la discrepancia.
-2. El `client_local_id` del destino vive en el namespace del promote, no en el del
-   legado.
+`fetchAlreadyWrittenIds` consulta **las dos tablas** (`response_data` poblado ∪ `form_attachments` con ese
+`original_field_id`); cualquiera de las dos señales basta para **no escribir**. El state a disco se guarda
+cada 10 ítems: una corrida que muere a mitad (caso real: ENOSPC) deja hasta 9 filas escritas que el state
+no registró (medido: el state decía 1.080 y el destino tenía 1.090); sin la guarda, el resume reescribe
+(segundo blob, segunda fila en `form_attachments`). Se consultan las dos tablas porque el paso 4 ocurre
+**antes** del 5. Es **fail-closed**: si esa lectura falla, aborta. **No debilitar la guarda
+`byAttachment`.**
 
-### 7.4 La guarda de idempotencia — manda la DB, no el archivo de estado
+### 11.6 Los backfills son plantillas, no genéricos
 
-`fetchAlreadyWrittenIds` consulta **las dos tablas** (`response_data` poblado ∪
-`form_attachments` con ese `original_field_id`) y cualquiera de las dos señales
-basta para **no escribir**.
+`backfill-photos.mjs`, `backfill-firma-profesores.mjs` y `backfill-evidencia-ingresos.mjs` tienen **el
+slug, el `comp-…` del campo y la columna del legado puestos en el código** (constantes `FORM_SLUG`, etc.).
+Para otro cliente o campo: copiar el script y cambiar esas constantes. Además:
 
-Por qué existe: el state a disco se guarda cada 10 ítems, así que una corrida que
-muere a mitad (caso real: **ENOSPC**) deja hasta 9 filas escritas de verdad que el
-state nunca registró — medido: el state decía 1.080 y el destino tenía 1.090. Un
-resume que solo mira el state las reescribe: segundo blob, **segunda fila en
-`form_attachments`**, y `response_data` pisado. Se consultan las dos tablas porque
-el paso 4 (registrar) ocurre **antes** del paso 5 (patchear): una muerte entre
-ambos deja un `form_attachments` huérfano que `response_data` no delata.
+- Leen el bronze en `bronze/<sourceFormId>.json`, no en el `endpoints[0].path` sanitizado (coinciden en
+  algunos clientes y no en otros).
+- `DEFAULT_PROMOTE_RUN_DIR` apunta a `runs/esm-promote-to-prod`; usar `--promote-run <dir>` para otro.
+- La URL de blob sale de `destination.environment` (§5.1).
+- Comparten flags: `--config` `--dry-run` `--limit N` `--include-inactive` `--via-promote <config-sandbox>`
+  `--promote-run <dir>` `--confirm-prod-write`. `--via-promote` es opcional en los 3 de `main` (con él,
+  matcher C; sin él, A o B según el script). Los backfills de asistencia/egresos que lo exigían no están
+  en `main` (§4.3).
 
-**Es fail-closed**: si esa lectura falla, la corrida aborta. No hay modo degradado.
+### 11.7 Reglas de contenido y protocolo
 
-### 7.5 Reglas de contenido
-
-- **`skipInactive: true` por default.** Una `form_response` desactivada es una baja
-  legítima (§3.8); escribirle un adjunto la deja "viva a medias", un estado que
-  nadie pidió. `--include-inactive` existe pero necesita una razón.
-- Dos campos distintos de la MISMA response (foto y firma) se backfillean con dos
-  scripts independientes, **en cualquier orden y sin pisarse**:
-  `patch_offline_response_data` **mergea** vía `||`, no reemplaza `response_data`.
-- Protocolo de ejecución: `--dry-run` sin límite (los números deben coincidir
-  exactamente con el diagnóstico de §7.1, 0 desvío) → `--limit 20` real,
-  **verificado extremo a extremo a mano** (SAS de lectura → GET del blob → 200 con
-  tamaño y content-type reales) → segunda pasada en `--dry-run` sobre esas 20 que
-  debe marcarlas `already-in-prod` → corrida completa.
+- **`skipInactive: true` por default.** Una response desactivada es una baja legítima; escribirle un
+  adjunto la deja "viva a medias". `--include-inactive` necesita una razón.
+- Foto y firma de la MISMA response se backfillean con scripts independientes, en cualquier orden:
+  `patch_offline_response_data` **mergea** (`||`), no reemplaza.
+- Protocolo: `--dry-run` sin límite (los números deben coincidir **exactamente** con el diagnóstico de
+  §11.1) → `--limit 20` real, **verificado extremo a extremo a mano** (SAS de lectura → GET del blob → 200
+  con tamaño y content-type reales) → segunda pasada en `--dry-run` que debe marcar esas 20
+  `already-in-prod` → corrida completa.
 
 ---
 
-## 8. Wipe, rollback y reparaciones
+## 12. Wipe, rollback y reparaciones
 
-### 8.1 `wipe.mjs` — el script más peligroso del pipeline
+### 12.1 `wipe.mjs` — el script más peligroso del pipeline
 
-Desactiva (soft-delete, vía `forms_admin_deactivate_responses`) las respuestas
-**de origen migración** del form destino, para poder recargar limpio.
+Desactiva (soft-delete, `forms_admin_deactivate_responses`) las respuestas **de origen migración** del
+form destino para poder recargar limpio.
 
-**El filtro `submitted_offline = true` es obligatorio, único y sin flag para
-desactivarlo, a propósito.** La primera versión listaba TODAS las responses del
-form: en un proyecto recién clonado (QA) daba 0 **por casualidad**, pero contra el
-proyecto real de PROD, 7 de 10 forms tenían respuestas **nativas (humanas)** —
-correrlo tal como estaba habría desactivado **201 respuestas reales de un cliente**,
-algunas de un día antes.
+- **El filtro `submitted_offline = true` es obligatorio, único y sin flag para desactivarlo, a
+  propósito.** La primera versión listaba TODAS las responses: en un proyecto recién clonado daba 0 por
+  casualidad, pero contra PROD real 7 de 10 forms tenían respuestas **nativas** y habría desactivado **201
+  respuestas reales de un cliente**.
+- `form.wipeAlsoBulkUpload: true` (opt-in) agrega **con OR** las filas con
+  `response_data._bulk_upload_source` (carga CSV previa que `submitted_offline` no marca). Nunca reemplaza
+  el filtro base.
+- También filtra `is_active = true`: sin eso una corrida "hasta converger" nunca converge.
+- **⚠ Con ≥5.000 filas (o 1.000), wipe NO funciona y sale en verde.** Hace **un** `select` sin paginar.
+  `lib/forms-gateway-client.mjs` lanza `POSSIBLE_TRUNCATION` si un `select` sin `range` devuelve justo
+  1.000 o 5.000 filas; `wipe.mjs` atrapa el error, **omite ese form con `⚠ no se pudo listar…` y termina
+  con exit 0**. Un form grande **nunca se wipea** y la corrida parece éxito (caso real: 5.000 filas de un
+  wipe truncado en una visita técnica). **Leé el log buscando esa línea: no es "0 filas".** Hasta que wipe
+  use `selectAllPaged`, un form de ese tamaño no se puede wipear con este script ("correr de nuevo hasta
+  0" **no** aplica). El tamaño máximo del array de `forms_admin_deactivate_responses` tampoco está
+  verificado.
+- **Un wipe exitoso ARCHIVA el `state/<slug>.json` de load** (`.stale-<timestamp>`, nunca lo borra): la
+  señal explícita de que el state quedó inválido.
 
-- `form.wipeAlsoBulkUpload: true` (opt-in por form) **agrega con OR** las filas con
-  `response_data._bulk_upload_source` — carga de migración vía CSV previa, que
-  `submitted_offline` no marca. **Nunca reemplaza el filtro base.**
-- También filtra `is_active = true`: sin eso una corrida "hasta converger" nunca
-  converge (vuelve a listar las ya desactivadas y reporta el mismo número
-  indefinidamente — indistinguible de "el wipe no hace nada").
-- El `select` del data-plane **topa en 5.000 filas**: si el conteo llega a ese
-  número, hay más — correr de nuevo hasta que reporte 0.
-- **Un wipe exitoso ARCHIVA el `state/<slug>.json` de load** (`.stale-<timestamp>`,
-  nunca lo borra). Esa es la señal explícita de que el state quedó inválido.
+### 12.2 Por qué `load.mjs` no adivina si su state es viejo; rollback
 
-### 8.2 Por qué `load.mjs` no adivina si su state es viejo
+`is_active=false` es **exactamente el mismo estado** para "se reseteó" y "se dio de baja legítimamente".
+Ninguna heurística sobre `form_responses` los distingue, y equivocarse **revive bajas reales en silencio**
+(near-miss medido: 441/668 filas inactivas por baja legítima). La señal vive en `wipe.mjs`; `load.mjs`
+ofrece **`--reset-state`** (archiva, no borra) cuando el destino se reseteó por otra vía.
 
-`is_active=false` es **exactamente el mismo estado** para "esto se reseteó" y para
-"esto se dio de baja legítimamente" (§3.8). Ninguna heurística sobre columnas de
-`form_responses` puede distinguirlos, y equivocarse **revive bajas reales en
-silencio** (near-miss medido: 441/668 filas inactivas por baja legítima). La
-ambigüedad no se resuelve después del hecho: solo la sabe quien produce el reset.
-Por eso la señal vive en `wipe.mjs`, y `load.mjs` ofrece **`--reset-state`** como
-válvula manual para cuando el destino se reseteó por otra vía (archiva, no borra).
+Rollback de una corrida fallida: `wipe --only <slug>` → corregir config/`fieldMapping` → `transform --only
+<slug>` → `load --only <slug>` (con `--reset-state` si el reset fue externo). **No existe "deshacer"
+físico:** todo es baja lógica, y `p_reactivate_if_inactive:true` hace que la recarga **recupere** las
+filas propias inactivas en vez de duplicarlas.
 
-### 8.3 Rollback de una corrida fallida
+**Reescribir `response_data` entero:** la única vía es desactivar + reenviar con el mismo
+`client_local_id` y `p_reactivate_if_inactive:true` (patrón de `fix-registro-instrumento-dia-jornada.mjs`).
+El camino de reactivación borra `response_data` pero **no toca `form_attachments`**: una guarda `byAttachment`
+marcará esas filas `already-in-prod` y el campo de adjunto queda vacío para siempre. Re-aplicar el backfill
+"después" no lo salva.
 
-1. `wipe.mjs --only <slug>` — desactiva lo que esta herramienta cargó (nunca lo
-   nativo). Archiva el state automáticamente.
-2. Corregir el config / `fieldMapping`.
-3. `transform.mjs --only <slug>` — regenerar el silver.
-4. `load.mjs --only <slug>` — recargar. Si el destino se reseteó por otra vía,
-   agregar `--reset-state`.
-
-**No existe un "deshacer" físico**: todo es baja lógica. Y `p_reactivate_if_inactive:
-true` (que `load.mjs` manda siempre) hace que una recarga **recupere** las filas
-propias que quedaron inactivas, en vez de duplicarlas.
-
-### 8.4 `patch-fields.mjs` — el `fieldMapping` ganó campos después de cargar
+### 12.3 `patch-fields.mjs` — el `fieldMapping` ganó campos después de cargar
 
 ```
-node patch-fields.mjs --config ... --only <slug> --fields comp-A,comp-B [--dry-run]
+node patch-fields.mjs --config ... --only <slug> --fields comp-A,comp-B [--client-local-ids a,b] [--dry-run]
 ```
 
-`load.mjs` es idempotente: re-correrlo con un mapping ampliado **no propaga nada**
-(ve los registros como `skip`). Este script sí, vía `patch_offline_response_data`.
-`--fields` es **obligatorio y explícito** — nunca adivina qué campos son nuevos.
-No depende del state local (que puede no existir en esta máquina): la fuente de
-verdad es la RPC, y `RESPONSE_NOT_FOUND` (`P0002`) se trata como "todavía no
-cargado", nunca como éxito silencioso.
+`load.mjs` es idempotente: re-correrlo con un mapping ampliado no propaga nada (`noop`). `patch-fields`
+sí, vía `patch_offline_response_data`. `--fields` es **obligatorio y explícito**. Lleva **su propio state
+por combinación de campos** (`state/<slug>.patch-<campos>.json`, saltea `ok`): para repetir, borrá o
+archivá ese archivo. `--client-local-ids a,b` limita a filas puntuales (canario). `P0002`
+(`RESPONSE_NOT_FOUND`) = "todavía no cargado", nunca éxito. **En un maestro que alimenta `shared_resources`,
+no parchees:** el patch **no** re-sincroniza el recurso; hacé baja + load (R4).
 
-### 8.5 `retouch-response-updated-at.mjs` — cuando analytics no vio el cambio
+### 12.4 `deactivate-legacy-inactive.mjs` — cuidados
 
-`analytics.normalize_form_responses()` solo re-normaliza filas "hot" (`updated_at`
-dentro de los últimos ~15 min) o nuevas por `created_at`, y su backfill no vuelve
-a mirar forms ya marcados `done`. Un backfill tardío sobre filas normalizadas días
-antes queda **invisible para analytics**. El fix de este lado es re-tocar las filas
-para que el próximo cron las levante:
+- Exige `primaryKeyField` **explícito** en el form (§5.2).
+- Recorre el bronze **crudo, sin deduplicar**: con `dedupeLatestPerGroup`, las filas perdedoras cuentan
+  como "sin respuesta cargada" y el script puede salir con **exit 1** aunque load esté completo. **Leé el
+  desglose antes de concluir que load quedó incompleto.**
+- Arma el nombre del bronze sin `endpointFilename`: un `endpoint.path` con `?` no se encuentra.
+- Acepta `--reason`.
 
-```
-node retouch-response-updated-at.mjs --config ... --form-id <uuid> --field comp-XXX --mode snapshot
-node retouch-response-updated-at.mjs --config ... --form-id <uuid> --field comp-XXX --mode patch [--limit 5]
-node retouch-response-updated-at.mjs --config ... --form-id <uuid> --field comp-XXX --mode verify
-```
+### 12.5 Analytics no vio el cambio (sin herramienta en main)
 
-`--config`, `--form-id` y `--field` son **obligatorios en los tres modos** (el
-script sale con `exit 1` si falta alguno); `--mode` default `snapshot`. Acepta
-además `--limit N`, `--concurrency N` (default 4) y `--dry-run`. El orden
-`snapshot → patch → verify` no es una sugerencia: `patch` **falla** si no
-encuentra el snapshot en disco, y aborta si el snapshot es de otro form/campo
-que los argumentos — el snapshot es a la vez la fuente del valor y la evidencia
-contra la que `verify` compara.
-
-**El valor del patch sale de la propia fila** (del snapshot), nunca se construye ni
-se infiere: `response_data || patch` con la MISMA clave y el MISMO valor deja el
-JSONB byte-idéntico, pero el UPDATE se ejecuta y dispara el trigger de `updated_at`.
-Antes de correr algo así hay que **auditar los triggers de la tabla** y confirmar
-que ninguno dispare de más — los de notificaciones y tareas son `AFTER INSERT`, así
-que un UPDATE no los toca (**cero correos**); los de sincronización de
-shared_resources son `AFTER UPDATE OF is_active`, y este UPDATE no menciona
-`is_active`. `--form-id` es obligatorio y explícito porque el `destinationFormId`
-del config puede estar stale (§7.3).
+`analytics.normalize_form_responses()` solo re-normaliza filas "hot" (`updated_at` en los últimos ~15 min,
+dato de un script local no verificado en `analytics-dynamo`) o nuevas por `created_at`. Un backfill tardío
+sobre filas normalizadas días antes puede quedar invisible para analytics. La herramienta que lo resolvía
+(`retouch-response-updated-at.mjs`) **no está en `main`** (§4.3).
 
 ---
 
-## 9. Gotchas reales — todos medidos, ninguno hipotético
+## 13. Gotchas medidos — ninguno hipotético
 
-### 9.1 🔴 `p_skip_notifications: true` — SIEMPRE, sin excepción
+### 13.1 🔴 `p_skip_notifications: true` — SIEMPRE
 
-Cada INSERT en `form_responses` dispara
-`trigger_process_custom_form_notifications` normal, no importa qué RPC lo hizo.
-Una corrida real de **18.129 registros sin este flag generó 14.351
-notificaciones reales** — correos a clientes finales, no ruido interno. El flag
-está gateado a **global-admin o project-admin del proyecto del form**; la identidad
-M2M de este pipeline siempre se invita como project-admin (§2.1), así que cumple el
-gate por diseño. Si algún día se mueve el pipeline a `submit_private_form_response`
-(MCP), **ojo: esa RPC solo permite el flag a global-admin** — gate distinto.
+Cada INSERT en `form_responses` dispara el trigger de notificaciones sin importar qué RPC lo hizo. Una
+corrida real de **18.129 registros sin este flag generó 14.351 notificaciones reales**: correos a clientes
+finales. El flag está gateado a **global-admin o project-admin del proyecto del form**; la M2M de este
+pipeline siempre se invita como project-admin (§7.1), así que cumple por diseño. Si algún día el pipeline
+usa `submit_private_form_response` (MCP), esa RPC solo permite el flag a **global-admin**. Verificar
+**cero** notificaciones tras cargar (no asumir).
 
-### 9.2 🔴 El data-plane trunca en 5.000 filas SIN avisar
+### 13.2 🔴 El data-plane trunca en 5.000 filas SIN avisar (y el cliente M2M lo detecta)
 
-Un `select` plano de `form_responses` devolvía exactamente 5.000 filas cuando el
-total real era 10.569: **más de la mitad invisible, sin error, sin warning**. Un
-backfill que matchea contra ese set incompleto reporta "sin match en destino" para
-filas que SÍ existen. **Cualquier consulta que pueda pasar de 5.000 usa
-`selectAllPaged`** (paginación por `range`, tope de 500 páginas como cortafuegos).
+Un `select` plano devolvía exactamente 5.000 filas cuando el total era 10.569. `forms-gateway-client`
+ahora falla con `POSSIBLE_TRUNCATION` ante 1.000/5.000 filas **sin `range`**. Cualquier consulta que pueda
+pasar de 5.000 usa **`selectAllPaged`** (paginación por `range`, tope de 500 páginas). Los topes exactos
+por relación citados vienen de un comentario y no se verificaron contra `dataRelations.ts` vigente.
 
-### 9.3 🔴 `destinationFormId` obsoleto tras una promoción
+### 13.3 🔴 `destinationFormId` obsoleto tras una promoción
 
-El config declara el form del proyecto viejo, que en el proyecto vivo tiene **0
-respuestas**. Un script que lo use matchea contra un form vacío y reporta "0 sin
-match" sobre la nada. El form vivo sale del `formIdMap` del promote. Todo script
-que resuelva el form por linaje **loguea la discrepancia** — leé ese log.
+El config declara el form del proyecto viejo, que en el vivo tiene **0 respuestas**. Un script que lo use
+matchea contra un form vacío y reporta "0 sin match". El form vivo sale del `formIdMap` del promote; todo
+script por linaje **loguea la discrepancia**: leé ese log.
 
-### 9.4 🔴 `runs/` se namespacea por `client + environment + projectId`
+### 13.4 🔴 `runs/` se namespacea por `client + environment + projectId`
 
-Dos bugs reales del mismo patrón: (a) el mismo `client` en los configs de QA y
-PROD hacía que el `state/` de la corrida QA (ya completada, "18128 ok") se reusara
-en PROD — `load.mjs` habría saltado los 18.128 registros como "ya cargados" **sin
-escribir nada en la base real**, reportando éxito; (b) dos **proyectos distintos**
-del mismo cliente×ambiente (real y sandbox) colisionaban igual. Por eso
-`runRoot()` **falla ruidosamente** si falta `environment` o `projectId`: un config
-sin ellos es un bug de config, no algo para tolerar.
+Dos bugs reales: (a) el mismo `client` en los configs de QA y PROD reusaba el `state/` de QA en PROD:
+`load.mjs` habría saltado 18.128 registros como "ya cargados" **sin escribir nada en la base real**,
+reportando éxito; (b) dos **proyectos** del mismo cliente×ambiente colisionaban igual. Por eso `runRoot()`
+falla ruidosamente si falta `environment` o `projectId`. Un config reusado entre ambientes o proyectos es un
+bug.
 
-### 9.5 🔴 La PK derivada que no viaja — el fallo más silencioso de todos
+### 13.5 `state` clave = `endpoint:legacyKey`, nunca `legacyKey` solo
 
-Si el `pk_field_id` del form destino es un `info_text` con `dynamicContent`, su
-valor lo arma el navegador. `submit_offline_form_response` **no renderiza nada**:
-recibe un `responseData` y lo inserta. El trigger `handle_logical_pk_uniqueness`
-hace `NEW.response_data ->> v_pk_field_id` y, si el valor es NULL o vacío, hace
-`RETURN NEW` **sin aplicar ninguna lógica de unicidad**. La fila entra igual, sin
-`logical_pk_value`, sin deduplicar y **sin error**. Una migración entera puede
-cargarse "exitosamente" con la PK de todos sus registros en NULL. → `derivedFields`
-(§3.6), y **verificar `logical_pk_value` poblado** después de cargar.
+Un form alimentado por varios endpoints tiene `prikey` autoincrementales independientes que **se repiten**
+(1294/1309 coinciden entre dos endpoints de un mismo form).
 
-### 9.6 Clave de estado = `endpoint:legacyKey`, nunca `legacyKey` a secas
+### 13.6 Un state viejo y stale — ver §12.2
 
-Un form alimentado por varios endpoints del legado tiene `prikey` autoincrementales
-independientes que **se repiten entre endpoints** (verificado: 1294/1309 coinciden
-entre dos endpoints de un mismo form). Con la clave vieja, el segundo endpoint
-marcaba sus registros como "ya cargados" apenas el primero cargaba el mismo número.
+### 13.7 `endpoint.fieldMappingOverrides`
 
-### 9.7 `endpoint.fieldMappingOverrides` — varios endpoints, schemas casi idénticos
+Cuando N endpoints alimentan el mismo form pero uno trae una columna distinta (o no la trae), el override se
+mergea **componente por componente** sobre el `fieldMapping` base solo para ESE endpoint.
 
-Cuando N endpoints alimentan el mismo form pero uno trae una columna distinta (o no
-la trae), el override se mergea **componente por componente** sobre el
-`fieldMapping` base solo para ESE endpoint. Evita duplicar el form entero o forzar
-un `kidField` que no aplica a todos.
+### 13.8 El legado devuelve a veces `name` y a veces `label`
 
-### 9.8 El legado devuelve a veces `name` y a veces `label` — según la columna
+Verificado dentro del **mismo form**: una columna viaja como label (`"18:00-19:00"`) y otra como name
+(`"Tecnica_Vocal"`). Ningún `mapValues` se construye desde el XForm sin contrastarlo con el bronze real.
 
-Verificado dentro del **mismo form**: una columna viaja como label
-(`"18:00-19:00"`) y otra como name (`"Tecnica_Vocal"`). Por eso **ningún
-`mapValues` se construye desde el catálogo del XForm sin contrastarlo contra el
-bronze real**.
+### 13.9 Multi-valor → ARRAY, no string
 
-### 9.9 Multi-valor del legado → ARRAY, no string
-
-El legado guarda multi-valor como un string con separador. Si entra crudo, **nada
-lo puede filtrar**: el `dynamicFilter` sin `filterMode` compara por igualdad exacta,
-así que buscar `"Guitarra"` contra `"Bajo Guitarra Piano"` **no matchea nunca** y el
-desplegable dependiente sale vacío SIEMPRE, sin error. → `splitToArray` +
+Crudo, `"Bajo Guitarra Piano"` no se puede filtrar: el `dynamicFilter` sin `filterMode` compara por
+igualdad exacta y el desplegable dependiente sale vacío **siempre**, sin error. → `splitToArray` +
 `filterMode: "array-contains"` del lado del consumidor.
 
-### 9.10 El schema del form origen NO se lee de Fabric Bronze
+### 13.10 El schema del form origen NO se lee de Fabric Bronze
 
-La columna `schema` en `LH_BRONZE.SUPABASE.forms` es `varchar` de ancho fijo y
-**trunca el jsonb de forms grandes** (visto en vivo: truncado a 7978 bytes, JSON
-inválido). `bi_reader` contra Postgres directo trae el jsonb completo.
+`LH_BRONZE.SUPABASE.forms.schema` es `varchar` de ancho fijo y **trunca** el jsonb de forms grandes (visto:
+7978 bytes, JSON inválido). `bi_reader` contra Postgres directo trae el jsonb completo.
 
-### 9.11 Firewall temporal para `bi_reader`
+### 13.11 Firewall temporal para `bi_reader`
 
-Ni `sourceSchemaRead` ni `destinationRead` tienen la IP local abierta en
-`pg-dynamo-<env>`. Crear la regla temporal
-(`az postgres flexible-server firewall-rule create ... --rule-name TempSchemaRead`),
-correr, y **borrarla siempre al terminar**, verificando que solo queda
-`AllowAllAzureServicesAndResourcesWithinAzureIps`.
+Ni `sourceSchemaRead` ni `destinationRead` tienen la IP local abierta. Crear la regla temporal
+(`az postgres flexible-server firewall-rule create ... --rule-name TempSchemaRead`), correr, y **borrarla
+siempre**, verificando que solo queda `AllowAllAzureServicesAndResourcesWithinAzureIps`.
 
-### 9.12 El token M2M dura ~1h
+### 13.12 Token M2M ~1h
 
-`FormsGatewayClient` lo renueva solo 60s antes de expirar; una corrida larga no
-necesita manejo manual. El secret **vive solo en memoria** — nunca a disco, nunca a
-un log.
+`FormsGatewayClient` lo renueva 60s antes de expirar; el secret vive solo en memoria.
 
-### 9.13 `POST /api/data`, no GET estilo PostgREST
+### 13.13 `POST /api/data`, no GET estilo PostgREST
 
-El data-plane genérico **solo registra POST/OPTIONS**; el wire protocol es el de
-`@dynamotechtvt/data` (`{kind:'select'|'mutate', query:{...}}`). Un `GET
-/api/data/form_responses?...` da 404 — y ese 404 se confunde fácil con "0 filas".
-Para "la clave jsonb existe" no hay operador `?`: se usa
-`{column, jsonKey, op:'is', value:null, negate:true}`.
+El data-plane **solo registra POST/OPTIONS** (`{kind:'select'|'mutate', query:{...}}`). Un `GET
+/api/data/form_responses?...` da 404, que se confunde con "0 filas". Para "la clave jsonb existe" no hay
+operador `?`: `{column, jsonKey, op:'is', value:null, negate:true}`.
 
-### 9.14 El body de `/api/rpc/{name}` es PLANO
+### 13.14 El body de `/api/rpc/{name}` es PLANO
 
-Los `p_*` del RPC directo, **no** envueltos en `{"args": ...}`.
+Los `p_*` directos, **no** envueltos en `{"args": ...}`.
 
-### 9.15 Un dato migrado que el legado nunca tuvo bien sigue siendo un dato falso
+### 13.15 Un dato que el legado nunca tuvo bien sigue siendo falso
 
-Recurrente: importes `"000000"`, edades calculadas con otra fórmula, estados
-"anteriores" con nombre parecido al vigente. **Verificar la columna contra las filas
-reales antes de mapearla**, y reportar el conteo de lo que se normalizó. El pipeline
-nunca silencia: todo va a `*.warnings.json`.
+Importes `"000000"`, edades con otra fórmula, estados "anteriores" parecidos al vigente. Verificar la
+columna contra filas reales antes de mapearla y **reportar el conteo** normalizado. Todo va a
+`*.warnings.json`.
+
+### 13.16 Extract truncado, query ignorado, `POSSIBLE_TRUNCATION`
+
+Ver §2.2 (extract sin guarda, query params desconocidos ignorados) y §12.1 (wipe omite el form). Los tres
+son el mismo patrón: **no-op que se ve como éxito**.
 
 ---
 
-## 10. Checklist de cierre y anti-patrones
+## 14. Deuda conocida del código (qué hace hoy y cómo evitarlo)
 
-### 10.1 Antes de dar una migración por terminada
+| Tema | Qué hace hoy en `main` | Cómo evitarlo |
+|---|---|---|
+| `wipe.mjs` con ≥5.000 filas | Omite el form con `POSSIBLE_TRUNCATION` y sale exit 0 (§12.1) | Leer el log; no hay wipe posible de un form grande hasta que use `selectAllPaged` |
+| Firma backfilleada | Escribe `{files:[url]}` también para `signature`; se ve vacía al editar (§11.3). Fix solo local (§4.3) | No correr backfill de firmas; o corregir la forma a mano después |
+| `clone-project.mjs` con `projectId` vacío | Se cae con `run-paths: …projectId es obligatorio` antes de imprimir el paso humano; `exit 2` inalcanzable, tampoco con `--target-project-id` (§7.1) | Hacer el paso humano de §7.1 antes; escribir el `projectId` en el config |
+| Semilla por form | `verify-parity`, backfills y matcher C ignoran `form.clientLocalIdSeed` (§8.1) | No usarlos sobre un form con semilla propia hasta que entre `clientLocalIdSeedFor` |
+| `derivedFields` | `validateDerivedFields` está importada y **nunca se llama**; no hay chequeo de "nadie escribe el `pk_field_id`" (§5.8) | Verificar a mano |
+| `deactivate-legacy-inactive` | Sin default de `primaryKeyField`; bronze sin `endpointFilename`; sin dedupe → exit 1 esperable (§12.4) | Config explícito; leer el desglose |
+| `extract.mjs` | Sin guarda de truncamiento, sin reintentos, sin timeout, ignora query params desconocidos (§2.2) | Comparar conteo con `limitValue`; reintentar a mano |
+| `clone-project.mjs` | Copia solo `title, description, schema, is_public, status`; no viajan `pk_field_id`, `form_mode*`, `has_analytics`, carpeta ni roles del form | Setear por MCP (`forms_set_form_pk`, `forms_set_form_mode`, `forms_set_form_analytics`, `forms_set_form_role`) **antes** de cargar |
+| `verify-parity.mjs` | Conteo crudo vs activas con nativas (§9.1) | Separar nativas; medir % de llenado |
+| Scripts de promoción | Sin guard `--confirm-prod-write` (§1); `qa-forms-source.json` se captura a mano (§10.2) | Autorización humana nombrada |
+| Backfills | Plantillas con constantes de cliente (§11.6) | Copiar y editar constantes |
+| Aviso del parser de XForm sobre el tope de repetidores ("tope del sistema: 20") | Desactualizado (el valor es 100) | Es de `xlsform-translator`; ignorar el número |
 
-- [ ] `transform` sin warnings inexplicados (cada uno revisado y decidido).
-- [ ] `load`: `0 fail`; los `skip` se explican por idempotencia, no por state stale.
-- [ ] `logical_pk_value` **poblado** en los forms con PK (§9.5).
-- [ ] Bajas del legado aplicadas (`deactivate-legacy-inactive`) y conteo cuadrado.
-- [ ] Paridad verificada contra el legado **en vivo**, conteos **y** muestra (§6).
-- [ ] Adjuntos: cobertura medida (§7.1), gap cerrado o documentado, y **0 campos
-      "poblados sin `form_attachments`"**.
-- [ ] Cero notificaciones disparadas (verificar, no asumir).
-- [ ] Roles / user_roles / task_templates clonados si el proyecto los usa (§4.4).
-- [ ] `form_mode_config.targetFormId`, `pk_field_id` y `has_analytics` seteados por
-      MCP tras una promoción (§5.2, punto 5).
-- [ ] Sin URLs de blob de otro ambiente en `response_data` (§5.2).
+Marcador de config `_BLOQUEADO`, `check-field-coverage`, `retouch-response-updated-at` y los backfills de
+asistencia/egresos: **no existen en `main`** (§4.3).
+
+---
+
+## 15. Checklist de cierre, anti-patrones y dónde se documenta
+
+### 15.1 Antes de dar una migración por terminada
+
+- [ ] Form destino existente con `pk_field_id`, modos y analytics (§0, §10.2 punto 7).
+- [ ] `extract`: ningún conteo igual a `limitValue` (§2.2).
+- [ ] `transform` sin warnings inexplicados; `widen-maxlength` aplicado; `repeaterMax` cubre el legado.
+- [ ] Cruce de PKs migradas contra nativas medido (§8.3).
+- [ ] `load`: `0 fail` (P0007 incluido); los `skip` se explican por idempotencia, no por state stale.
+- [ ] `logical_pk_value` **poblado** en los forms con PK (§8.4).
+- [ ] Bajas del legado aplicadas (`deactivate-legacy-inactive`) y conteo cuadrado (§12.4).
+- [ ] Paridad contra el legado **en vivo**, conteos **y** muestra, y % de llenado por campo (§9).
+- [ ] Adjuntos: cobertura medida (§11.1), gap cerrado o documentado, **0 campos "poblados sin
+      `form_attachments`"**, forma de firma correcta (§11.3).
+- [ ] Cero notificaciones disparadas (verificar).
+- [ ] Roles / user_roles / task_templates clonados si el proyecto los usa (§7.4).
+- [ ] Tras una promoción: `targetFormId`, `pk_field_id`, `has_analytics` seteados por MCP; sin URLs de blob
+      de otro ambiente en `response_data` (§10).
 - [ ] Firewall temporal de `bi_reader` **borrado**.
-- [ ] La corrida documentada en `docs/plans/<cliente>-<legado>-migration.md`: bugs
-      encontrados, decisiones de mapeo, números de paridad.
+- [ ] Corrida documentada **en Contextos** (abajo), no en `docs/plans/` del repo.
 
-### 10.2 Anti-patrones
+### 15.2 Anti-patrones
 
-- **Correr el pipeline contra PROD sin haberlo corrido y verificado en QA.**
-- **Correr `wipe.mjs` sin mirar el conteo que reporta**, o "mejorar" su filtro de
-  origen. El filtro `submitted_offline` es el único que separa tus filas de las de
-  un cliente real.
-- **Quitar el filtro de activas** de una promoción "para traer todo" (§5.2).
-- **Usar el matcher del legado contra un destino promovido** (o al revés) — matchea
-  0 y no falla.
-- **Confiar en el `state/*.json` local como fuente de verdad.** Manda la DB: para
-  idempotencia real está `client_local_id` (carga) y `fetchAlreadyWrittenIds`
-  (backfill).
-- **Borrar `data-state/` del promote** — rompe el matcher C para siempre.
-- **Debilitar la guarda `byAttachment`** para poder re-escribir un campo. Es
-  exactamente la guarda que evita adjuntos duplicados; sin ella el invariante 1:1
-  entre response y adjunto se rompe.
-- **Asumir que "re-aplico el backfill después" salva un overwrite.** No: el camino
-  de reactivación borra `response_data` pero **no toca `form_attachments`**, así que
-  la guarda marca esas filas `already-in-prod`, el pipeline las saltea, el campo
-  queda vacío **para siempre** y el script reporta éxito.
-- **Escribir un `mapValues` desde el catálogo del XForm sin contrastar el bronze**
-  (§9.8) — o dejarlo vacío en un form con selects (§1).
-- **Heredar el vocabulario del legado "para que cuadre con el histórico"** (§1).
-- **Cargar sin `derivedFields`** un form cuya PK la calcula el navegador (§9.5).
-- **Adivinar la paginación del legado nuevo** copiando el patrón de KID
-  (`limit=100000` en una sola llamada). Verificar en vivo.
-- **Hardcodear el `user_id` de la identidad M2M** en vez de leerlo con
-  `get_my_identity`.
-- **Reusar un config entre ambientes o entre proyectos** (§9.4).
-- **Marcar el ticket como `done`.** El techo de un agente es
-  `to_be_human_reviewed`; solo Daniel promueve a `done`.
+- Correr el pipeline contra PROD sin haberlo verificado en QA, o sin `--confirm-prod-write`.
+- Correr `wipe.mjs` sin mirar su conteo, o "mejorar" su filtro de origen; creer que "0 filas" no es un
+  form omitido (§12.1).
+- Quitar el filtro de activas de una promoción.
+- Usar el matcher del legado contra un destino promovido (o al revés): matchea 0 y no falla.
+- Confiar en el `state/*.json` local como fuente de verdad: manda la DB (`client_local_id` en carga,
+  `fetchAlreadyWrittenIds` en backfill).
+- Borrar `data-state/` del promote. Debilitar la guarda `byAttachment`.
+- Cargar sobre un form con PK y nativas sin medir el cruce (§8.3). Cargar sin `derivedFields` un form cuya
+  PK calcula el navegador.
+- Escribir un `mapValues` desde el catálogo del XForm sin contrastar el bronze, o dejarlo vacío en un form
+  con selects. Heredar el vocabulario del legado.
+- Combinar `mapValues` de primer nivel con `splitToArray`/`zeroAsEmpty` esperando que apliquen (§5.6).
+- Adivinar la paginación de un legado nuevo copiando `limit=100000` de KID: verificar en vivo.
+- Hardcodear el `user_id` de la M2M (leerlo con `get_my_identity`). Reusar un config entre ambientes o
+  proyectos.
+- Citar o planear sobre los elementos de §4.3 como si estuvieran en `main`.
+- Marcar un ticket `done` (el techo es `to_be_human_reviewed`).
+
+### 15.3 Dónde se documenta
+
+- Doctrina específica del repo: `Contextos/apps/productos/forms-dynamo/skills/legacy-migration/SKILL.md`.
+- Reglas cross-cliente (R1-R8): `Contextos/clientes/legacy-migration.md`.
+- Evidencia y bitácora por cliente: `Contextos/clientes/<cli>/legacy-migration-<cli>.md`.
+- La corrida (bugs, decisiones de mapeo, números de paridad) se documenta **ahí**; nada nuevo en
+  `docs/plans/` ni `docs/research/` del repo.
+- Estructura de los forms destino: `xlsform-translator` (traducción) y `forms-builder` (construcción).
