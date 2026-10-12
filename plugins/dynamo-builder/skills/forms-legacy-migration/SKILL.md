@@ -1,6 +1,6 @@
 ---
 name: forms-legacy-migration
-description: Use when moving DATA (records, attachments, inactive flags) from KontrolID/Smap, or another legacy system, into an existing DynamoForms project via forms-dynamo's scripts/legacy-migration/ pipeline — extract, transform with fieldMapping, load via the M2M API, deactivate legacy-inactive rows, verify parity, promote QA→PROD, backfill photos/signatures, wipe/roll back. Covers the KontrolID API contract (no pagination, truncation guard), the config keys, the --confirm-prod-write guard (exit 3), client_local_id idempotency, PK side effects (P0007), and production gotchas (emails from loads without p_skip_notifications, 5,000-row truncation). NOT for translating a form DEFINITION (XForm/XLSForm to schema): use xlsform-translator; building the destination form: use forms-builder.
+description: Use when moving DATA (records, attachments, inactive flags) from KontrolID/Smap, or another legacy system, into an existing DynamoForms project via forms-dynamo's scripts/legacy-migration/ pipeline — extract, transform with fieldMapping, load via the M2M API, deactivate legacy-inactive rows, verify parity, promote QA→PROD, backfill photos/signatures, wipe/roll back — and when choosing between that pipeline, forms_submit_private_response over MCP (or a dyn_mt_ token) and the Excel bulk upload. Covers the KontrolID API contract, config keys, the --confirm-prod-write guard (exit 3), client_local_id idempotency, PK side effects (P0007), server-side row rejections, load pacing, attachment upload proof, and load side effects (the three effects of p_skip_notifications, consent attestation, cross-form cascades and the scheduled-rule engine M1 firing on loaded rows). NOT for translating a form DEFINITION (XForm/XLSForm to schema): use xlsform-translator; building the destination form: use forms-builder.
 ---
 
 # forms-legacy-migration — extraer datos de KontrolID/Smap y cargarlos en DynamoForms
@@ -22,6 +22,13 @@ bug real que lo motivó. Si algo no calza, leé la cabecera antes de inventar un
 esta skill afirma está verificado contra `forms-dynamo` `origin/main` (`origin/qa` no difiere en esa
 carpeta). Lo que solo existe sin commitear en una máquina está aparte, en §4.3.
 
+**Versión de referencia (2026-10-12):** gateway PROD `forms-mcp 1.52.14` / `analytics-mcp 0.73.0` /
+`auth-mcp 1.11.0`; código en `forms-dynamo` main `d3c83444`, `analytics-dynamo` main `91c298f1`,
+`mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e` y `auth-dynamo` main `ef528e6`. Las
+migraciones y las firmas de tools que se citan salen de esos commits. Los kill-switches de
+`forms_runtime_flags` nacen apagados y **su estado en PROD no está verificado**: cada vez que aparece
+uno, se dice.
+
 ---
 
 ## 0. Frontera — qué es de esta skill y qué no
@@ -29,6 +36,7 @@ carpeta). Lo que solo existe sin commitear en una máquina está aparte, en §4.
 | Tema | Skill dueña |
 |---|---|
 | Mover **datos**: extraer del legado, `fieldMapping`, cargar, bajas, paridad, promoción, adjuntos, wipe | **esta** (`forms-legacy-migration`) |
+| **Elegir el camino de ingreso** de datos (pipeline M2M, tool MCP, token `dyn_mt_`, carga masiva Excel) | **esta**, §0.1 |
 | Traducir la **definición** de un formulario (XForm/XLSForm/pyxform → schema de Dynamo): `extract-schema.mjs`, `lib/xform-parser.mjs`, `relevant`/`calculate`/`constraint`/`pulldata`, inventario de muchos XLS | **`xlsform-translator`** |
 | **Construir** el form destino (tools MCP `forms_*`, tipos de campo, PK, modos, recursos compartidos) | **`forms-builder`** |
 
@@ -41,6 +49,44 @@ diseña. Si el form no existe: la estructura se traduce con `xlsform-translator`
 de schema + warnings en `schema-drafts/`). Cómo usarlo, sus límites y qué hacer con cada aviso: en esa
 skill. Una sola conexión con esta: la contraprueba `diffDraftVsBronze` (catálogo diseñado vs usado en el
 bronze) es el detector de un `mapValues` incompleto (§6).
+
+### 0.1 Caminos de ingreso de datos — elegir antes de armar nada
+
+Un registro puede entrar a un form de DynamoForms por cinco caminos. **No son intercambiables**: cambian
+quién puede pedir `skip_notifications`, si hay idempotencia y qué reconocen después los scripts de esta
+skill. El resto del documento describe el primero; los otros cuatro existen y se eligen por lo que la
+carga necesita, no por comodidad.
+
+| Camino | Quién / credencial | Idempotencia | Efectos | Conviene cuando |
+|---|---|---|---|---|
+| **Pipeline `scripts/legacy-migration/`** (esta skill) | Service principal M2M con Bearer de Entra (`client_credentials`) contra `func-forms-dynamo-<env>` `/api/rpc/*` | `client_local_id` UUIDv5 determinístico; reanuda solo | `p_skip_notifications:true` (tres efectos, §13.1); cascadas y reglas programadas **sí** (§13.17, §13.18) | Histórico grande, recargas, bajas del legado, paridad, promoción, adjuntos |
+| **`forms_submit_private_response`** (tool MCP) | Sesión MCP del agente o token `dyn_mt_`. El form tiene que ser **privado** (`is_public=false`), activo y estar en su ventana de disponibilidad | Solo la `idempotency_key` opcional del gateway (24 h). Sin `client_local_id` | `skip_notifications` solo lo acepta un **global-admin** (§13.1). La fila queda `submitted_offline=false`: `wipe.mjs` no la ve y `patch-fields` no la toca. Solo escribe `response_data`: sin adjuntos, firmas ni ubicaciones | Pocas decenas de registros, una corrección puntual, o un form sin pipeline armado. **No** para recargas: reintentar pasadas las 24 h duplica (o versiona por PK) |
+| **Token de máquina `dyn_mt_`** | `dynamo_token_mint({ user_id, scope, expires_at })`: solo global-admin, `scope` hasta el que ya tiene su sesión, `expires_at` ≤ 90 días. El token se devuelve **una sola vez** y actúa como su usuario dueño | La del tool que llames | Los del tool | Un script que necesita tools MCP sin sesión interactiva. **La Function App no lo acepta** (solo Entra y Google): no sirve para el pipeline |
+| **Carga masiva Excel** (wizard de la SPA) | Admin del proyecto en la UI; `user_id` = quien crea el job | Ninguna; todo-o-nada por archivo | Sin notificaciones custom pero **crea tareas**; marca `response_data._bulk_upload_source`. Con consentimiento configurado exige la misma `client_attestation` (§13.1) | El cliente carga sus propios maestros. No soporta adjuntos, firma, ubicación, derivados, `user`, `role` ni `auto_id`; archivo de 10 MB como máximo. No es migración |
+| **Modo baja/alta** (`submit_deactivation_form` / `submit_activation_form_batch`) | Usuario en la SPA; **sin tool MCP** | — | Desactiva o reactiva el registro destino por PK y guarda una respuesta de auditoría | Operación del cliente, no migración (§5.9) |
+
+**Qué comparten los caminos que insertan respuestas:** los efectos del INSERT en `form_responses` no
+dependen de quién lo hizo. Las cascadas (§13.17) y las reglas programadas (§13.18) actúan igual venga la
+fila del pipeline, de MCP o de Excel.
+
+**Cómo elegir:**
+
+1. **Histórico completo del legado, o cualquier carga que haya que poder repetir, auditar o revertir →
+   pipeline.** Es el único con `--dry-run`, state, idempotencia por `client_local_id`, bajas
+   (`legacyStatus`), paridad y promoción.
+2. **Un puñado de registros, una corrección o un alta suelta, con una sesión global-admin → MCP**, una
+   fila por vez y con `idempotency_key`. Si el volumen crece, parar y armar el pipeline: un bucle MCP no
+   tiene `client_local_id` y no se puede recargar sin duplicar. Ritmo y reintentos en §8.5.
+3. **Un script que tiene que llamar tools MCP sin sesión → `dyn_mt_`**, con el vencimiento más corto que
+   alcance y el `scope` mínimo (`write` solo si escribe). Se revoca al terminar (`dynamo_token_revoke`).
+   No es un camino de carga por sí mismo: es una credencial para el camino 2.
+4. **El cliente final carga sus propios maestros → Excel.** No es trabajo de migración.
+5. **Cambiar el estado vigente (retiro o reingreso) de un registro → modo baja/alta en la SPA.** En una
+   migración, el estado del legado se aplica con `legacyStatus` (§5.9).
+
+Una fila cargada por MCP no la reconocen `wipe.mjs` ni `patch-fields.mjs` (`submitted_offline=false`). Una
+de Excel solo la ve `wipe.mjs` con `wipeAlsoBulkUpload` (§12.1), y `patch-fields` tampoco. **No mezcles
+caminos sobre el mismo form sin anotar cuál cargó qué.**
 
 ---
 
@@ -60,6 +106,9 @@ bronze) es el detector de un `mapValues` incompleto (§6).
 - **Nada de `psql`/INSERT directo.** Todo escribe por la API real (`/api/rpc/{name}` y `/api/data` de
   `func-forms-dynamo-<env>`), autenticado M2M. Si una operación no tiene camino de API, la excepción se
   documenta en el plan: **nunca hay fallback silencioso a SQL**.
+- **Los caminos de §0.1 que no son el pipeline** (MCP, `dyn_mt_`, Excel) **no tienen** `--dry-run` ni
+  `--confirm-prod-write`: contra PROD la autorización de Daniel es la única barrera. Antes de escribir
+  por MCP, `dynamo_session_status` confirma a qué ambiente apunta tu sesión (marca PROD con advertencia).
 - **Escalera no negociable:** `--dry-run` completo → **1 fila real verificada a mano** → lote chico
   (`--limit 20`) verificado → corrida completa.
 - **Borrados** (`forms_admin_delete_form`, `delete_shared_resource`) sobre un proyecto con datos de
@@ -137,8 +186,8 @@ con la fecha (en un endpoint real se midió que **no**). Verificar en vivo, no a
 1. **¿Qué credencial de lectura hay contra el legado?** Auth, **paginación real (en vivo)**, rate limits.
 2. **¿Qué endpoint/tabla del legado corresponde a qué form de Dynamo?** Si no es autoexplicativo, se
    resuelve con quien conoce el negocio.
-3. **¿El proyecto destino existe?** Crear proyecto + invitar la identidad M2M como `project_admin` es un
-   **paso humano** (§7.1).
+3. **¿El proyecto destino existe?** Crear el proyecto e invitar la identidad M2M como `project_admin` se
+   hace por MCP con una sesión global-admin y la autorización de Daniel si es PROD (§7.1).
 4. **¿Qué forms destino ya existen y cuáles faltan?** Los que faltan se construyen fuera de esta skill
    (§0). Con el form existente, `destinationFormId` se setea en el config a mano o con `clone-project`
    (§4.1, solo para clonar un form que ya existe en Dynamo).
@@ -155,6 +204,13 @@ con la fecha (en un endpoint real se midió que **no**). Verificar en vivo, no a
     (§8.3). Medir el cruce de PKs antes.
 12. **¿Cuántas filas tiene cada endpoint?** Si alguna se acerca a `limitValue` o a 5.000, aplican §2.2 y
     §12.1.
+13. **¿Algún form destino es origen de una cascada o de una regla programada?** `forms_list_cascade_rules`
+    y `forms_list_schedule_rules` del proyecto destino (§13.17, §13.18). Cada fila cargada las dispara.
+14. **¿El form destino tiene configuración de consentimiento?** Sin una `client_attestation` vigente, cada
+    fila cargada con `p_skip_notifications` falla (§13.1).
+15. **¿El destino rechaza filas por reglas propias del servidor?** `systemManaged`, `membershipRules`,
+    `partitionRules`, una plantilla de tarea con `enforce_inheritance`, `auto_id`, `minValue`, o los
+    kill-switches de opciones y patrón (§5.6). Se descubren con el canario, no con 10k filas.
 
 ---
 
@@ -223,7 +279,7 @@ de ellos hasta que entren por PR a `qa`.
 |---|---|---|
 | `backfill-firma-asistencia.mjs`, `backfill-foto-clase-asistencia.mjs`, `backfill-evidencia-egresos.mjs` | Backfills que **exigen** `--via-promote` | No hay backfill de asistencia ni de egresos: se hace copiando uno de los 3 de `main` (§11.6) |
 | `check-field-coverage.mjs` | Diagnóstico de cobertura legado ↔ destino por campo | El diagnóstico previo al backfill se hace a mano (§11.1) |
-| `retouch-response-updated-at.mjs` | Re-tocar `updated_at` para que analytics normalice un backfill tardío | Sin herramienta; un backfill tardío puede quedar invisible para analytics (§12.5) |
+| `retouch-response-updated-at.mjs` | Re-tocar `updated_at` para que analytics normalice un backfill tardío | No hace falta según el código vigente: un UPDATE ya re-normaliza (§12.5) |
 | Arreglo de **forma de firma** en `lib/backfill-attachment.mjs` | `signature` → string plano, no `{files:[url]}` | **Bug vigente en main** (§11.3, §14) |
 | `clientLocalIdSeedFor` (semilla por form en todos los recálculos) | `verify-parity`, backfills y matcher C respetan `form.clientLocalIdSeed` | Vigente en main: ignoran la semilla por form (§8.1, §14) |
 | Marcador `_BLOQUEADO` en el config, que aborta `load.mjs` | Bloquear una carga a propósito | No existe en main: bloquear un config requiere `paused` o no correr el script |
@@ -420,7 +476,7 @@ Por `component_id` destino, una de estas formas:
 | **`{ "kidField": "col", "firstToken": true }`** | se queda con el primer token separado por espacio, **antes** de `mapValues` (multi-select del legado → select único) |
 | `{ "kidField": "col", "splitToArray": { "separator": " ", "mapValues": {...} } }` | multi-valor ⇒ **ARRAY**. Obligatorio si el destino es multi-select (§13.9) |
 | `{ "transformType": "checkboxGroupToSingleSelect", "checkboxFields": { "<col>": "<value>" } }` | N columnas `"0"/"1"` → un select único (value de la PRIMERA en `"1"`) |
-| `{ "transformType": "numericDivide", "kidField": "col", "divisor": 365.25, "decimalPlaces": 0 }` | cálculo que el destino tiene como `calculation` y `submit_offline_form_response` NO recalcula. **No aplica `zeroAsEmpty`** |
+| `{ "transformType": "numericDivide", "kidField": "col", "divisor": 365.25, "decimalPlaces": 0 }` | divide y redondea. **Solo para un destino que NO es derivado** (`number`, `text`): un `calculation`, `age` o `conditional` lo recalcula el servidor en cada INSERT y lo que mandes se descarta (queda como divergencia). Para un derivado, cargá sus **operandos**. **No aplica `zeroAsEmpty`** |
 | `{ ..., "ignoreFieldPrefix": true }` | este campo NO lleva el `valuePrefix` de `dedupeLatestPerGroup` |
 
 **⚠ Precedencia de `mapValues`:** si el mapping tiene `mapValues` en el **primer nivel**, el motor sale
@@ -431,6 +487,27 @@ el `mapValues` va **adentro**: `splitToArray: { separator, mapValues }`.
 opciones del schema destino cacheado (no contra el `label`: `mapValues` debe producir el `value`) y
 **reporta (no aborta)** los que no matchean → `silver/<slug>.warnings.json`. **Ese archivo se
 revisa ANTES de cargar**, no después de 10k filas.
+
+**El servidor también rechaza filas, y `transform` no lo sabe.** Además de P0005, una fila cargada puede
+fallar por:
+
+- **P0008:** `minValue` de un `number` (siempre activo).
+- **P0010** (valor no numérico en un `number`), **P0014** (valor fuera de las `options` estáticas de un
+  select, radio o checkbox: el «crudo» que deja un `mapValues` incompleto) y **P0015**
+  (`textConfig.pattern`). Estos tres dependen de kill-switches de `forms_runtime_flags` que nacen
+  apagados; su estado en PROD no está verificado, así que asumí que pueden estar encendidos.
+- **22023 de `systemManaged`** (el alta exige la PK y el valor del campo gestionado tiene que ser su
+  `default`: el estado del legado se aplica después con `deactivate-legacy-inactive`), de `partitionRules`
+  y de `membershipRules` (la tupla tiene que existir viva en el recurso compartido: cargá los maestros
+  antes).
+- **22023 «solo se diligencia desde su tarea»** si el form es destino de una plantilla de tarea con
+  `enforce_inheritance`: ahí no se puede cargar histórico vivo; decidilo antes de activar la herencia.
+- **P0006** de `auto_id`.
+
+Un campo con `clearWhenHidden` cuya condición lo oculta se **borra sin error**. Las validaciones de campo
+(P0005, P0008, P0010, P0014, P0015) corren también en un UPDATE de `response_data`: alcanzan a la
+reactivación y a `patch-fields`. El canario de 1 fila (§1) es donde aparecen: leé el `error` del state y
+no lo reintentes a ciegas.
 
 Por-endpoint: `endpoints[].fieldMappingOverrides` se mergea componente por componente sobre el base
 (§13.7).
@@ -458,7 +535,11 @@ apunta a un componente que el `fieldMapping` también escribe, **gana el ordinal
 ### 5.8 `derivedFields` — lo que el navegador calcula y la carga offline no
 
 Arma campos que en el form calcula el NAVEGADOR y en una carga offline no calcula nadie — típicamente el
-`pk_field_id` cuando es un `info_text` con `dynamicContent`.
+`pk_field_id` cuando es un `info_text` con `dynamicContent`. **No** hace falta para `calculation`, `age`
+ni `conditional`: esos los recalcula el servidor en cada INSERT y lo que mandes se ignora (queda como
+divergencia). El servidor también puede recalcular un `info_text` dinámico, pero solo con el flag
+`info_text_dynamic_server_recompute` encendido (nace apagado; estado en PROD no verificado): no dependas
+de eso.
 
 ```jsonc
 "derivedFields": {
@@ -490,6 +571,14 @@ maestros (que se pueblan con `WHERE is_active = true`).
 `sourceField` se lee del **BRONCE crudo**, no del silver (la columna de estado suele ser un gap conocido
 del `fieldMapping`). Ojo con columnas parecidas: `EstadoCurso` (vigente) vs `EstadoCursoAnterior`
 (previo) tienen conteos distintos.
+
+**Cargar el histórico de un form de Retiro/Reingreso no aplica las bajas.** Un form con `form_mode`
+`deactivation` o `activation` cargado por `load.mjs` solo recibe la respuesta de auditoría: el
+`is_active` del registro en el form destino **no** cambia. Eso lo hacen `submit_deactivation_form` y
+`submit_activation_form_batch`, que no tienen tool MCP. Pero si ese form es origen de una cascada
+habilitada (§13.17), cada fila cargada **sí** versiona las filas vivas enlazadas del destino y les aplica
+su `set` (por ejemplo, el campo de estado). Revisalo antes de cargar. El estado vigente del maestro se
+aplica con `legacyStatus` + `deactivate-legacy-inactive` sobre el form maestro.
 
 ### 5.10 `excludeWhen` — descartar filas del legado
 
@@ -558,17 +647,27 @@ Las ayudas de negocio del legado (prefill al actualizar, cálculos automáticos,
 ### 7.1 Preparación
 
 1. **Credencial del legado** en Key Vault (§2.1) + verificar **en vivo** conteos por endpoint y paginación.
-2. **Identidad M2M del ambiente destino:** `app-dynamo-forms-m2m-<env>` (`client_credentials`, appRole
-   `Forms.Data.Write`), secret en `kv-dynamo-forms` como `forms-m2m-client-secret-<env>`. Si el ambiente
-   ya tiene M2M de forms, **se reusa**: una por ambiente.
-3. **Proyecto destino + invite de la M2M como `project_admin`** — **paso humano, por diseño.** Las RPC
-   `admin_create_project` y `admin_invite_project_member` viven en otro gateway (`pg-gateway-dynamo`,
-   dominio de auth-dynamo) donde la M2M de forms no tiene audience/appRole verificada, y es un paso raro
-   (una vez por cliente). Un global-admin corre:
-   `admin_create_project(nombre, descripción)` + `admin_invite_project_member(<email M2M>, <project_id>,
-   ARRAY['forms'], true)`, y después escribe el `project_id` en el config. El `is_admin=true` **no es
-   opcional**: `forms_admin_gate` exige project-admin, y ese gate habilita `p_skip_notifications` (§13.1).
-   **Hoy `clone-project.mjs` NO imprime este paso humano:** con `destination.projectId` vacío se cae con
+2. **Identidad M2M del ambiente destino:** una por ambiente, `app-dynamo-forms-m2m-<env>`
+   (`client_credentials`; la crea `auth-dynamo/infra/entra/scripts/create-forms-m2m-app-registration.sh`),
+   con email de perfil `svc-kid-migration-<env>@dynamotech.co` y su secret en `kv-dynamo-forms` como
+   `forms-m2m-client-secret-<env>`. **Se reusa.** Crear una nueva es un paso humano: además de la app
+   registration, el `oid` de su service principal tiene que quedar vinculado a un perfil en
+   `auth_app.users` (`admin_link_identity`: sin tool MCP, solo global-admin y con aprobación explícita de
+   Daniel). El appRole `Forms.Data.Write` solo habilita a Entra a emitir el token: Forms no mira app roles
+   ni `scp`, la autorización es la del perfil vinculado (`project_users` + `project_app_users`).
+3. **Proyecto destino + M2M como `project_admin`** — por MCP, con una sesión **global-admin** y la
+   autorización de Daniel si es PROD: `dynamo_session_status` (confirmar ambiente) →
+   `auth_create_project({ name, organization_id, description })` →
+   `auth_set_project_app({ project_id, app:"forms", enabled:true })` →
+   `auth_add_project_member({ project_id, email:"<email M2M>", is_admin:true, apps:["forms"] })` →
+   verificar con `auth_list_project_members({ project_id })`. `auth_create_project` **no es idempotente**
+   (dos llamadas con el mismo `name` crean dos proyectos): listá antes con `auth_list_projects`. Pasá
+   **siempre** `is_admin:true` explícito: omitido, el default `false` **degrada** a un admin existente
+   cuando llama un global-admin. Usá `idempotency_key` en cada escritura. El `is_admin=true` **no es
+   opcional**: el RPC de carga solo acepta `p_skip_notifications` y `p_reactivate_if_inactive` de un
+   global-admin o project-admin, y `forms_admin_gate` (wipe y deactivate) exige project-admin o un menú
+   delegado (`project-dashboard`, `forms-management`) (§13.1). Después escribí el `project_id` en el
+   config. **Hoy `clone-project.mjs` NO imprime este paso:** con `destination.projectId` vacío se cae con
    `run-paths: …projectId es obligatorio` antes de llegar al mensaje (§14).
 4. **Config nuevo** en `configs/`, copiando uno existente.
 5. **Forms destino existentes** con `pk_field_id`, modos y analytics ya seteados (§0).
@@ -596,6 +695,9 @@ si hace falta → wipe → load → deactivate → verify`. `widen-maxlength` es
 fila con texto más largo que el `maxLength` del campo es **rechazada** (`FIELD_MAX_LENGTH_EXCEEDED`,
 P0005) y en un caso real dejó 26 registros afuera.
 
+**Antes de `wipe` y de `load`** (y de cada recarga): revisá los efectos laterales de cargar (§13.17,
+§13.18), la configuración de consentimiento (§13.1) y el ritmo (§8.5), y corré el canario de 1 fila (§1).
+
 **El orden `wipe → load → deactivate` importa.** `deactivate` se apoya en `state/<slug>.json` de load
 (`endpoint:legacyKey → responseId`), el único puente entre la clave del legado y el id real de la
 respuesta: no puede correr antes de load.
@@ -608,7 +710,8 @@ respuesta: no puede correr antes de load.
 | `transform` | `*.warnings.json`: valores sin traducción, selects fuera de catálogo, truncados de repeater, ordinales, `pk_field_id` presente en `derivedFields`/`fieldMapping` |
 | `widen-maxlength` | reporte sin componentes por encima de su `maxLength` (después de `--apply`) |
 | `wipe` | conteo **esperado**; un número inesperadamente alto = el filtro no hace lo que creés. Buscar la línea `⚠ no se pudo listar…` (§12.1) |
-| `load` | `N ok, M skip, 0 fail`. Un `fail` se lee del state, no se ignora (incluye P0007, §8.3) |
+| `load` | `N ok, M skip, 0 fail`. Un `fail` se lee del state, no se ignora (P0007, P0008, P0014, P0015, 22023 de systemManaged, membership o solo-por-tarea, 42501 `CONSENT_REQUIRED`, 23505 de una reactivación; §5.6, §8.3, §12.2, §13.1) |
+| canario de `load` y carga completa | Cascadas: `forms_list_cascade_log({ rule_id })`. Reglas programadas: `forms_run_schedule_rules({ project_id, dry_run:true })` y `summary.created`. Notificaciones: `forms_list_notifications`. Tareas nuevas inesperadas: `forms_list_tasks` (§13.1, §13.17, §13.18) |
 | `deactivate` | el conteo de bajas coincide con el del legado (con la salvedad de §12.4) |
 | `verify-parity` | conteos **y** muestra (§9) |
 
@@ -677,13 +780,17 @@ una fila **activa** de otro dueño sigue dando 23505.
 
 - **Fila activa con ese `client_local_id`** → `noop` (devuelve el id sin tocar nada). **No sobrescribe y
   no puede.**
-- **Fila inactiva propia** → `reactivated`: **reemplaza `response_data` entero** (no mergea) y no toca
-  `form_attachments`.
+- **Fila inactiva propia** → `reactivated`: **reemplaza `response_data` entero** (no mergea), no toca
+  `form_attachments` y **no pasa por la PK lógica** (es un UPDATE; ver §12.2).
+- **Fila inactiva de otra identidad** + `p_reactivate_if_inactive` → se reactiva y se reasigna a la M2M
+  actual, pero el outcome sale **`created`** (el envoltorio solo busca filas propias). No leas el conteo
+  de `created` como «filas nuevas» cuando cambiaste de identidad M2M.
 - **Fila inexistente** → `created`.
 
 **⚠ Efecto lateral destructivo de la PK lógica sobre filas nativas.** `handle_form_response_pk()`
 (trigger `handle_pk_before_insert`, creado en `db/migrations/20260425000000_initial_schema.sql`; definición
-vigente en `20261007350000_forms_pk_conflict_message_en_error_message.sql`), en el modo por
+vigente en `20261014000000_forms_schedule_rules.sql`, que además toma un lock por PK si el form tiene
+campos `systemManaged` o es destino de una cascada; la semántica de abajo no cambia), en el modo por
 defecto `version`: **cada INSERT con PK no vacía desactiva TODA fila activa del form con la misma PK
 (nativas incluidas) y rechaza sus tareas pendientes o en progreso**, sin error. Cargar sobre un form con
 `pk_field_id` que **ya tiene respuestas nativas** pisa a las nativas vigentes. **Antes de cargar, medí el
@@ -702,7 +809,25 @@ navegador. `submit_offline_form_response` no renderiza nada: inserta el `respons
 `NEW` **sin ninguna lógica de unicidad**: la fila entra igual, sin `logical_pk_value`, sin deduplicar y
 **sin error**. Una migración entera puede cargarse "exitosamente" con la PK de todos sus registros en
 NULL. → `derivedFields` (§5.8) y **verificar `logical_pk_value` poblado** tras cargar. Sin `pk_field_id`
-seteado en el form (no viaja con `clone-project`, §4.1), tampoco hay PK lógica.
+seteado en el form (no viaja con `clone-project`, §4.1), tampoco hay PK lógica. (El servidor recalcula un
+`info_text` dinámico solo con un flag que nace apagado, §5.8: no cuentes con eso.)
+
+### 8.5 Ritmo de carga y reintentos
+
+- **`load.mjs` es secuencial y sin freno propio:** una RPC por registro, sin concurrencia ni pausas, **sin
+  reintentos ni backoff** (`FormsGatewayClient.callRpc` hace una sola llamada), y **no se corta ante un
+  fallo**: sigue con las N filas y deja cada error en el state. Una falla sistemática (consentimiento, una
+  cascada que rechaza, una validación del servidor) se repite N veces. Por eso el canario de 1 fila y el
+  lote de `--limit` van antes de la corrida completa (§1). Las filas en `error` se reintentan solas en la
+  próxima corrida: leé la causa antes de volver a correr.
+- **Por MCP no hay freno del lado del gateway.** El `/mcp` no tiene rate limit en `tools/call`: los
+  limiters del gateway (en memoria, por réplica) cubren solo `register`, `token`, `revoke` y el login. Un
+  bucle con una sesión o con un `dyn_mt_` lo frena **el cliente**: una escritura a la vez, pausa entre
+  lotes, `idempotency_key` propia por registro lógico (la **misma** al reintentar ese registro; con otro
+  input da error) y corte ante el primer error no transitorio (42501, 22023, `NO_PERMISSION`) en vez de
+  reintentar. Ante `IDEMPOTENCY_OUTCOME_UNKNOWN` no reenvíes: listá el recurso y verificá si la fila entró.
+- Un límite de tasa en `func-forms-dynamo` `/api/rpc` **no está verificado**: no lo des por existente ni
+  por inexistente, y medí el ritmo con el lote chico.
 
 ---
 
@@ -770,7 +895,7 @@ Hay **dos formas** de tener el proyecto en producción; la elección condiciona 
 |---|---|---|---|
 | **A. Carga directa** (`extract→transform→load`) | Pipeline base | `uuidv5(legacyKey, ns(seed, slug))` (§8.1) | **B** (recalcular) o **A** (clave de negocio) |
 | **B. Promoción** entre proyectos Dynamo | `promote` + `migrate-responses` | `uuidv5("<prodFormId>:<sourceResponseId>", NS_promote)`, **sin relación con la clave del legado** | **C** (linaje, `--via-promote`) |
-| **C. Captura nativa** (usuarios reales) | SPA / MCP | **NULL** | ninguno: estas filas **no se tocan nunca** |
+| **C. Captura nativa** (usuarios reales) | SPA / MCP (`forms_submit_private_response`, §0.1) | **NULL** | ninguno: estas filas **no se tocan nunca** |
 
 Correr el matcher B contra un proyecto poblado por promoción **matchea 0 filas y no da error**.
 
@@ -817,8 +942,10 @@ node migrate-<cliente>-blobs-qa-to-prod.mjs     --dry-run | --confirm
   insertado 20.602 filas de basura sin error. Si hay que promover filas puntuales: **no hay flag para
   eso** (el script solo acepta `--dry-run`/`--confirm`); al copiar la plantilla, agregá un filtro explícito
   por lista de ids con falla ruidosa si un id no existe, **nunca** quites el filtro de activas.
-- **`p_skip_notifications: true` SIEMPRE** (§13.1), y verificar que el proyecto destino no tenga
-  `task_templates` activas (`forms_list_task_templates` → `count:0`) para no generar tareas fantasma.
+- **`p_skip_notifications: true` SIEMPRE** (§13.1). Con el flag la carga no crea tareas de plantillas
+  ni notificaciones. Lo que sí puede escribir después es el motor de reglas programadas (respuestas con
+  tarea) y las cascadas (versiones de filas del destino): revisalas en el proyecto destino antes de
+  promover (§13.17, §13.18).
 - Usa `selectAllPaged` (ya no hay truncado silencioso de 5.000 en este script).
 - **`migrate-blobs` es obligatorio si el origen tenía adjuntos:** detecta por **forma del valor**
   (`{files:[url]}` para imagen, string plano para firma), baja el binario de QA con SAS de lectura
@@ -867,6 +994,16 @@ arregla con un backfill normal**: el campo ya está poblado y la guarda de idemp
    `response_data` en campos `file_*`/`image_*`, pero solo con prueba de upload (ticket redimido) y si no,
    es no-op silencioso: el backfill no depende de eso y siempre hace el paso 5.
 
+**Prueba de upload (`ATTACHMENT_UPLOAD_UNPROVEN`).** Con el kill-switch
+`forms_runtime_flags.attachment_upload_proof_enforcement` encendido, todo INSERT en `form_attachments`
+sin prueba falla con `42501 ATTACHMENT_UPLOAD_UNPROVEN`. La prueba es un grant de escritura (lo registra
+el SAS que emite la Function App en `/api/storage/upload-url`), un ticket de subida redimido o un link de
+subida redimido. El flag nace **apagado** y su estado en PROD no está verificado: asumí que puede estar
+encendido. El backfill cumple porque el paso 2 pide el SAS a la Function App. **Regla:** pedí siempre el
+SAS a la Function App, o usá `forms_begin_attachment_upload` y `forms_finish_attachment_upload`. No
+cumplen subir el blob por otra vía (otro SAS, `az storage`, un cliente propio) y registrarlo después, ni
+re-registrar blobs subidos antes de que existiera el ledger de grants.
+
 `purpose`: `'signature'` **exige `image/png`** server-side; `'image'` para `image_single`. Verificá el
 content-type real del legado antes.
 
@@ -880,8 +1017,20 @@ content-type real del legado antes.
 **⚠ Bug vigente en `main`:** `lib/backfill-attachment.mjs` escribe la forma de imagen `{files:[url]}`
 **también para `purpose:'signature'`**. El renderer (`FormRenderer.tsx`) solo le pasa al campo de firma
 valores `string`, así que la firma backfilleada **se ve vacía al editar** la respuesta (y si es
-obligatoria, obliga a volver a firmar). El arreglo existe solo sin commitear (§4.3). **No corras un
-backfill de firmas hasta que entre el fix**, o corregí la forma a mano después.
+obligatoria, obliga a volver a firmar). El arreglo del script existe solo sin commitear (§4.3). **No
+corras el backfill de firmas de `main` tal cual.** El servidor ya tiene la vía correcta,
+`submit_form_signature`: exige un ticket de subida con `purpose:'signature'` redimido e `image/png`, y
+escribe la URL como string. Vías hoy:
+
+- **Pocas firmas → por MCP**, sobre la `form_response_id` ya cargada (la respuesta tiene que existir
+  antes): `forms_begin_attachment_upload({ ..., purpose:"signature" })` + PUT +
+  `forms_finish_attachment_upload({ ..., purpose:"signature" })`.
+- **Muchas → copiá el backfill** y cambiá los pasos 2-5 por `storage_mint_upload_ticket`
+  (`purpose:'signature'`, `image/png`) → `POST /api/storage/upload-url` con ese ticket → PUT →
+  `submit_form_signature` (sin `patch_offline_response_data`). Esta receta sigue el contrato que usa el
+  MCP, pero **no se probó de punta a punta con un script M2M**: validala con el canario.
+
+En el canario, verificá que el campo quede como string y que la firma se vea al editar.
 
 ### 11.4 Matchers — elegir mal es escribirle la foto a otra persona
 
@@ -963,6 +1112,11 @@ form destino para poder recargar limpio.
   `response_data._bulk_upload_source` (carga CSV previa que `submitted_offline` no marca). Nunca reemplaza
   el filtro base.
 - También filtra `is_active = true`: sin eso una corrida "hasta converger" nunca converge.
+- **Efectos colaterales de toda desactivación** (`wipe`, `deactivate-legacy-inactive`,
+  `forms_deactivate_responses`): las tareas `Pendiente` y `En Progreso` vinculadas pasan a `Rechazado` en
+  la misma transacción (reactivar no las restaura), el registro sale del recurso compartido que alimenta
+  si el form es un maestro, y se recalcula el cierre automático de tareas por pagos. En un proyecto en
+  uso, contá las tareas abiertas de esas respuestas antes de desactivar.
 - **⚠ Con ≥5.000 filas (o 1.000), wipe NO funciona y sale en verde.** Hace **un** `select` sin paginar.
   `lib/forms-gateway-client.mjs` lanza `POSSIBLE_TRUNCATION` si un `select` sin `range` devuelve justo
   1.000 o 5.000 filas; `wipe.mjs` atrapa el error, **omite ese form con `⚠ no se pudo listar…` y termina
@@ -986,6 +1140,20 @@ Rollback de una corrida fallida: `wipe --only <slug>` → corregir config/`field
 físico:** todo es baja lógica, y `p_reactivate_if_inactive:true` hace que la recarga **recupere** las
 filas propias inactivas en vez de duplicarlas.
 
+**⚠ La reactivación no pasa por la PK lógica.** Es un UPDATE: no versiona, no da P0007, reemplaza
+`response_data` y deja el `logical_pk_value` que tenía la fila, aunque el dato nuevo traiga otra PK. Sobre
+un proyecto **en uso**, una recarga después de `wipe` (o con `--reset-state`) revive **todas** las filas
+migradas propias que estén inactivas, también las que se dieron de baja a propósito (form de baja,
+`deactivate-legacy-inactive`, `forms_deactivate_responses`) y no tienen reemplazo vivo. Esas vuelven a
+aparecer en maestros y desplegables **sin error**. Si la misma PK ya tiene otra fila viva (una versión
+nativa), el índice único `idx_form_responses_active_logical_pk` rechaza la reactivación con **23505** y
+`load.mjs` la cuenta como `fail`: no duplica, pero tampoco carga. La excepción son las filas con
+`logical_pk_value` NULL (§8.4), que no tienen esa protección y sí pueden quedar duplicadas. Antes de
+recargar sobre un proyecto en uso, medí cuántas filas propias inactivas hay por `deactivation_reason`
+(bajas legítimas contra wipe) y cuántas tienen otra fila viva con el mismo `logical_pk_value`. Excluí las
+bajas legítimas, o usá el patrón de `cargar-historia-kid-2026.mjs`, que nunca usa
+`p_reactivate_if_inactive` (§10.5).
+
 **Reescribir `response_data` entero:** la única vía es desactivar + reenviar con el mismo
 `client_local_id` y `p_reactivate_if_inactive:true` (patrón de `fix-registro-instrumento-dia-jornada.mjs`).
 El camino de reactivación borra `response_data` pero **no toca `form_attachments`**: una guarda `byAttachment`
@@ -1002,7 +1170,8 @@ node patch-fields.mjs --config ... --only <slug> --fields comp-A,comp-B [--clien
 sí, vía `patch_offline_response_data`. `--fields` es **obligatorio y explícito**. Lleva **su propio state
 por combinación de campos** (`state/<slug>.patch-<campos>.json`, saltea `ok`): para repetir, borrá o
 archivá ese archivo. `--client-local-ids a,b` limita a filas puntuales (canario). `P0002`
-(`RESPONSE_NOT_FOUND`) = "todavía no cargado", nunca éxito. **En un maestro que alimenta `shared_resources`,
+(`RESPONSE_NOT_FOUND`) = no hay fila `submitted_offline` de **esta misma identidad M2M** con ese
+`client_local_id` (no cargada, cargada por otra identidad, o nativa): nunca éxito. **En un maestro que alimenta `shared_resources`,
 no parchees:** el patch **no** re-sincroniza el recurso; hacé baja + load (R4).
 
 ### 12.4 `deactivate-legacy-inactive.mjs` — cuidados
@@ -1013,13 +1182,18 @@ no parchees:** el patch **no** re-sincroniza el recurso; hacé baja + load (R4).
   desglose antes de concluir que load quedó incompleto.**
 - Arma el nombre del bronze sin `endpointFilename`: un `endpoint.path` con `?` no se encuentra.
 - Acepta `--reason`.
+- Mismos efectos colaterales que `wipe` (§12.1): tareas abiertas a `Rechazado` y baja del recurso
+  compartido.
 
-### 12.5 Analytics no vio el cambio (sin herramienta en main)
+### 12.5 Analytics y los backfills
 
-`analytics.normalize_form_responses()` solo re-normaliza filas "hot" (`updated_at` en los últimos ~15 min,
-dato de un script local no verificado en `analytics-dynamo`) o nuevas por `created_at`. Un backfill tardío
-sobre filas normalizadas días antes puede quedar invisible para analytics. La herramienta que lo resolvía
-(`retouch-response-updated-at.mjs`) **no está en `main`** (§4.3).
+`analytics.normalize_form_responses()` (pg_cron cada 5 min) re-normaliza las filas de forms con
+`has_analytics=true` cuyo `updated_at` cae dentro de la ventana caliente: los últimos 15 min o, si la
+última corrida exitosa es más vieja, desde 30 s antes de ella. Todo UPDATE de `form_responses` pone
+`updated_at = now()`, así que un `patch_offline_response_data` entra solo en la corrida siguiente.
+Verificá en analytics pasados unos 15 min; si el dato no aparece, revisá `has_analytics` del form antes de
+pensar en «re-tocar» filas. Es lectura del código vigente de `analytics-dynamo`, no se probó en vivo.
+`retouch-response-updated-at.mjs` (§4.3) **no está en `main`** y, según este código, no hace falta.
 
 ---
 
@@ -1030,16 +1204,34 @@ sobre filas normalizadas días antes puede quedar invisible para analytics. La h
 Cada INSERT en `form_responses` dispara el trigger de notificaciones sin importar qué RPC lo hizo. Una
 corrida real de **18.129 registros sin este flag generó 14.351 notificaciones reales**: correos a clientes
 finales. El flag está gateado a **global-admin o project-admin del proyecto del form**; la M2M de este
-pipeline siempre se invita como project-admin (§7.1), así que cumple por diseño. Si algún día el pipeline
-usa `submit_private_form_response` (MCP), esa RPC solo permite el flag a **global-admin**. Verificar
-**cero** notificaciones tras cargar (no asumir).
+pipeline siempre se invita como project-admin (§7.1), así que cumple por diseño. Por MCP
+(`forms_submit_private_response`, §0.1) el parámetro se llama `skip_notifications` y solo lo acepta un
+**global-admin**. No silencia solo correos: tiene **tres efectos** sobre la fila insertada.
+
+1. No encola sus notificaciones custom (email y webhook).
+2. No crea **ninguna** tarea de las plantillas activas, y la omisión no aparece en
+   `forms_list_task_template_skips`.
+3. No escribe ledger de consentimiento. Si el form tiene configuración de consentimiento vigente, exige
+   una `client_attestation` vigente del form: sin ella, **cada fila** falla al commit con 42501
+   `CONSENT_REQUIRED`. No hay tool que lea la configuración de consentimiento de un form: preguntá a
+   quien lo configuró o mirá `forms_list_consent_records({ form_id })` (si devuelve registros, hay
+   configuración; vacío no prueba que no la haya). Si la tiene, registrá antes
+   `forms_record_client_attestation({ form_id, reference, scope_purposes, valid_until })` (global-admin o
+   project-admin, con la autorización del cliente documentada en `reference`).
+
+El flag no cubre lo que escriben otros motores después de la carga: cascadas (§13.17) y reglas
+programadas (§13.18). Verificá **cero** notificaciones tras cargar con
+`forms_list_notifications({ project_id, status:"pending" })` y con `status:"sent"` (tope de 200 por
+llamada y sin filtro de fecha: leé `scheduled_at` y `created_at` para quedarte con la ventana de la
+corrida); no lo asumas.
 
 ### 13.2 🔴 El data-plane trunca en 5.000 filas SIN avisar (y el cliente M2M lo detecta)
 
 Un `select` plano devolvía exactamente 5.000 filas cuando el total era 10.569. `forms-gateway-client`
 ahora falla con `POSSIBLE_TRUNCATION` ante 1.000/5.000 filas **sin `range`**. Cualquier consulta que pueda
-pasar de 5.000 usa **`selectAllPaged`** (paginación por `range`, tope de 500 páginas). Los topes exactos
-por relación citados vienen de un comentario y no se verificaron contra `dataRelations.ts` vigente.
+pasar de 5.000 usa **`selectAllPaged`** (paginación por `range`, tope de 500 páginas). Topes vigentes
+(`shared/dataRelations.ts`): `form_responses` 5.000; el resto de las relaciones, 1.000 por defecto salvo
+las que declaran su propio `maxRows`.
 
 ### 13.3 🔴 `destinationFormId` obsoleto tras una promoción
 
@@ -1095,7 +1287,8 @@ siempre**, verificando que solo queda `AllowAllAzureServicesAndResourcesWithinAz
 
 ### 13.13 `POST /api/data`, no GET estilo PostgREST
 
-El data-plane **solo registra POST/OPTIONS** (`{kind:'select'|'mutate', query:{...}}`). Un `GET
+El data-plane **solo registra POST/OPTIONS** (`{kind:'select'|'mutate', query:{...}}`, y también
+`kind:'batch'` con un máximo de 10 ítems por defecto, `DATA_MAX_BATCH_SIZE`). Un `GET
 /api/data/form_responses?...` da 404, que se confunde con "0 filas". Para "la clave jsonb existe" no hay
 operador `?`: `{column, jsonKey, op:'is', value:null, negate:true}`.
 
@@ -1114,6 +1307,58 @@ columna contra filas reales antes de mapearla y **reportar el conteo** normaliza
 Ver §2.2 (extract sin guarda, query params desconocidos ignorados) y §12.1 (wipe omite el form). Los tres
 son el mismo patrón: **no-op que se ve como éxito**.
 
+### 13.17 🔴 Las cascadas entre forms se disparan con CADA fila cargada
+
+`p_skip_notifications` no las apaga. El trigger `zz_apply_form_cascades` (AFTER INSERT, solo filas vivas)
+corre para toda inserción en `form_responses`, sin mirar `submitted_offline` ni el flag y venga la fila del
+pipeline, de MCP o de Excel: cada fila migrada en un form que es **origen** de una regla habilitada
+versiona las filas vivas del form **destino** enlazadas (aplica su `set`), y con `on_match:"reject"` o
+`require_target:true` la fila migrada se **rechaza** (22023; `load.mjs` la cuenta como `fail`). Si la
+versión del destino no se puede escribir, se revierte la fila origen. Una recarga por reactivación
+(UPDATE, §12.2) no las dispara.
+
+Antes de cargar: `forms_list_cascade_rules({ project_id })` y, por cada regla cuyo `source_form_id` sea un
+form destino de la migración, decidí con quien autoriza:
+
+- **(a) Deshabilitarla durante la carga** (`forms_set_cascade_rule({ id, enabled:false })`) y volver a
+  habilitarla al terminar, si el estado del destino ya viene del legado. Es una escritura de configuración
+  sobre el proyecto del cliente (§1), y mientras está apagada **tampoco corre para los usuarios reales**.
+- **(b) Dejarla y cargar en orden** (maestros primero, eventos después, en orden cronológico), sabiendo
+  que el estado final del destino lo escribe la cascada.
+
+Simulá con `forms_preview_cascade({ rule_id, source_response_id })` (no escribe; con `rule_id` simula
+aunque la regla esté deshabilitada) y verificá el efecto real con `forms_list_cascade_log({ rule_id })`
+después del canario de 1 fila.
+
+### 13.18 🔴 Las reglas programadas (motor M1) toman las filas migradas como candidatas
+
+Las reglas programadas (tabla `form_schedule_rules`, tools `forms_*_schedule_rule*`) son el motor M1, lo
+que el negocio llama «formularios automáticos». **No** son las `ops_automation_*` del planner de ops (otro
+sistema, sin relación con Forms): una regla M1 creada sin `enabled` nace **habilitada**; una automatización
+de ops nace apagada.
+
+El cron `forms-run-schedule-rules-daily` (10:00 UTC) y el de calendario (cada 10 min, reglas
+`weekly`/`once`) evalúan **toda** respuesta viva del form origen que cumpla `source_filter`, sin distinguir
+si vino del legado. En reglas `rolling_months`, `rolling_days` y `calendar_month`, la primera corrida
+después de una carga histórica puede crear respuestas nuevas en `action.target_form_id` (por ejemplo,
+cobros) por cada registro migrado, para todas las ocurrencias desde `starts_on` hasta hoy (el caso que el
+propio motor documenta: una matrícula migrada con ancla de hace años). Procesa hasta 1.000 ocurrencias
+nuevas por regla y por corrida, y sigue con el resto en las corridas siguientes. Las reglas de calendario
+(`weekly`/`once`) solo generan dentro de su ventana `[max(starts_on, hoy − catchup_days), hoy +
+lookahead_days]` (`catchup_days` vale 0 por defecto), pero también toman los registros migrados. Esas
+respuestas nacen **con tarea y con notificaciones**, salvo que la fecha de la ocurrencia sea anterior a
+`tasks_from` (con `tasks_from` en NULL, siempre nacen con ambas). `p_skip_notifications` de la carga no las
+cubre: las escribe el motor, no `load.mjs`.
+
+Antes de cargar: `forms_list_schedule_rules({ project_id })`. Por cada regla cuyo `source_form_id` sea un
+form de la migración, revisá `enabled`, `cadence.type`, `starts_on` y `tasks_from` con quien autoriza.
+Después de cargar y **antes del próximo cron**:
+`forms_run_schedule_rules({ project_id, rule_id, dry_run:true })` y leé `summary.created` y
+`summary.reverted`. Si no es lo esperado, deshabilitá la regla
+(`forms_set_schedule_rule({ project_id, id, enabled:false })`, una escritura de configuración: §1) hasta
+resolverlo. Historial: `forms_list_schedule_runs` y `forms_list_schedule_occurrences`. Para anular una
+ocurrencia ya creada existe `forms_void_schedule_occurrence`: leé su descripción antes de usarla.
+
 ---
 
 ## 14. Deuda conocida del código (qué hace hoy y cómo evitarlo)
@@ -1121,8 +1366,8 @@ son el mismo patrón: **no-op que se ve como éxito**.
 | Tema | Qué hace hoy en `main` | Cómo evitarlo |
 |---|---|---|
 | `wipe.mjs` con ≥5.000 filas | Omite el form con `POSSIBLE_TRUNCATION` y sale exit 0 (§12.1) | Leer el log; no hay wipe posible de un form grande hasta que use `selectAllPaged` |
-| Firma backfilleada | Escribe `{files:[url]}` también para `signature`; se ve vacía al editar (§11.3). Fix solo local (§4.3) | No correr backfill de firmas; o corregir la forma a mano después |
-| `clone-project.mjs` con `projectId` vacío | Se cae con `run-paths: …projectId es obligatorio` antes de imprimir el paso humano; `exit 2` inalcanzable, tampoco con `--target-project-id` (§7.1) | Hacer el paso humano de §7.1 antes; escribir el `projectId` en el config |
+| Firma backfilleada | Escribe `{files:[url]}` también para `signature`; se ve vacía al editar (§11.3). Fix solo local (§4.3) | Usar `submit_form_signature` (MCP begin/finish o ticket), §11.3 |
+| `clone-project.mjs` con `projectId` vacío | Se cae con `run-paths: …projectId es obligatorio` antes de imprimir el paso de §7.1; `exit 2` inalcanzable, tampoco con `--target-project-id` (§7.1) | Hacer el paso 3 de §7.1 antes; escribir el `projectId` en el config |
 | Semilla por form | `verify-parity`, backfills y matcher C ignoran `form.clientLocalIdSeed` (§8.1) | No usarlos sobre un form con semilla propia hasta que entre `clientLocalIdSeedFor` |
 | `derivedFields` | `validateDerivedFields` está importada y **nunca se llama**; no hay chequeo de "nadie escribe el `pk_field_id`" (§5.8) | Verificar a mano |
 | `deactivate-legacy-inactive` | Sin default de `primaryKeyField`; bronze sin `endpointFilename`; sin dedupe → exit 1 esperable (§12.4) | Config explícito; leer el desglose |
@@ -1131,7 +1376,9 @@ son el mismo patrón: **no-op que se ve como éxito**.
 | `verify-parity.mjs` | Conteo crudo vs activas con nativas (§9.1) | Separar nativas; medir % de llenado |
 | Scripts de promoción | Sin guard `--confirm-prod-write` (§1); `qa-forms-source.json` se captura a mano (§10.2) | Autorización humana nombrada |
 | Backfills | Plantillas con constantes de cliente (§11.6) | Copiar y editar constantes |
-| Aviso del parser de XForm sobre el tope de repetidores ("tope del sistema: 20") | Desactualizado (el valor es 100) | Es de `xlsform-translator`; ignorar el número |
+| `load.mjs` | Secuencial, sin reintentos ni backoff, no se corta ante fallos (§8.5) | Canario y `--limit` antes de la corrida completa |
+| Efectos laterales de cargar | `p_skip_notifications` no apaga cascadas ni reglas programadas, y con consentimiento configurado exige `client_attestation` (§13.1, §13.17, §13.18) | Revisar antes de cargar; verificar tras el canario |
+| Comentario de `lib/field-mapping.mjs` y `_note` de los configs ESM | Dicen que `submit_offline_form_response` no recalcula `calculation`: obsoleto desde 2026-09-19, el servidor lo recalcula (§5.6, §5.8) | Cargar los operandos; ignorar el comentario |
 
 Marcador de config `_BLOQUEADO`, `check-field-coverage`, `retouch-response-updated-at` y los backfills de
 asistencia/egresos: **no existen en `main`** (§4.3).
@@ -1151,8 +1398,13 @@ asistencia/egresos: **no existen en `main`** (§4.3).
 - [ ] Bajas del legado aplicadas (`deactivate-legacy-inactive`) y conteo cuadrado (§12.4).
 - [ ] Paridad contra el legado **en vivo**, conteos **y** muestra, y % de llenado por campo (§9).
 - [ ] Adjuntos: cobertura medida (§11.1), gap cerrado o documentado, **0 campos "poblados sin
-      `form_attachments`"**, forma de firma correcta (§11.3).
-- [ ] Cero notificaciones disparadas (verificar).
+      `form_attachments`"**, forma de firma correcta (§11.3), SAS pedido siempre a la Function App (§11.2).
+- [ ] Cero notificaciones disparadas: `forms_list_notifications` en la ventana de la corrida (§13.1).
+- [ ] Cascadas y reglas programadas revisadas antes de cargar y su efecto verificado después
+      (`forms_list_cascade_log`, `forms_run_schedule_rules` con `dry_run:true`) (§13.17, §13.18).
+- [ ] Consentimiento: `client_attestation` vigente si el form tiene configuración (§13.1).
+- [ ] Si algo se cargó por MCP: una escritura a la vez, `idempotency_key` y corte ante errores sistemáticos
+      (§8.5); anotado qué camino cargó qué (§0.1).
 - [ ] Roles / user_roles / task_templates clonados si el proyecto los usa (§7.4).
 - [ ] Tras una promoción: `targetFormId`, `pk_field_id`, `has_analytics` seteados por MCP; sin URLs de blob
       de otro ambiente en `response_data` (§10).
@@ -1178,11 +1430,18 @@ asistencia/egresos: **no existen en `main`** (§4.3).
 - Hardcodear el `user_id` de la M2M (leerlo con `get_my_identity`). Reusar un config entre ambientes o
   proyectos.
 - Citar o planear sobre los elementos de §4.3 como si estuvieran en `main`.
+- Creer que `p_skip_notifications` apaga cascadas o reglas programadas (§13.17, §13.18), o cargar sin
+  haber mirado `forms_list_cascade_rules` y `forms_list_schedule_rules`.
+- Cargar por MCP en bucle sin freno ni `idempotency_key`, o recargar por MCP después de 24 h esperando
+  que no duplique (§0.1, §8.5). Mezclar caminos de ingreso sobre el mismo form sin anotar cuál cargó qué.
+- Registrar un adjunto subido por una vía que no pidió el SAS a la Function App (§11.2).
 - Marcar un ticket `done` (el techo es `to_be_human_reviewed`).
 
 ### 15.3 Dónde se documenta
 
-- Doctrina específica del repo: `Contextos/apps/productos/forms-dynamo/skills/legacy-migration/SKILL.md`.
+- Fuente única de esta doctrina: esta skill (plugin `dynamo-builder`). La copia vieja en
+  `Contextos/apps/productos/forms-dynamo/skills/legacy-migration/` se eliminó el 2026-10-12. Lo
+  específico de ESM vive en `Contextos/clientes/esm/legacy-migration-esm.md`.
 - Reglas cross-cliente (R1-R8): `Contextos/clientes/legacy-migration.md`.
 - Evidencia y bitácora por cliente: `Contextos/clientes/<cli>/legacy-migration-<cli>.md`.
 - La corrida (bugs, decisiones de mapeo, números de paridad) se documenta **ahí**; nada nuevo en
