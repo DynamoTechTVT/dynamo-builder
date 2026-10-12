@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project: the 29 field types (including barcode/QR scanning and master-list reads), the 4 intake typologies (public, private, bulk upload, task template), shared resources, task templates, PK and activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist for a zero-context agent building a production-quality form end-to-end. Translating an XLSForm (ODK/KoBo/Smap) into DynamoForms is NOT done here: use the xlsform-translator skill, which targets this document.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project: the 29 field types (including barcode/QR scanning, master-list reads and geofenced georeference), the 4 intake typologies (public, private, bulk upload, task template), shared resources, task templates, PK and activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist for a zero-context agent building a production-quality form end-to-end. Translating an XLSForm (ODK/KoBo/Smap) into DynamoForms is NOT done here: use the xlsform-translator skill, which targets this document.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -269,14 +269,15 @@ sin dejar datos huérfanos (ver R10/R11).
 | **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
 
 **Tipos excluidos de la carga masiva, lista exacta** (`extractProcessableFields`,
-`src/services/bulkUploadService.ts`): `signature`, `location`, `file_single`,
+`src/services/bulkUploadService.ts`): `signature`, `location`, `georeference`, `file_single`,
 `file_multiple`, `image_single`, `image_multiple`, `info_text`, `link_required`,
 `user`, `role`, `calculation`, `conditional`, `auto_id`. **Además se excluye
 TODO componente con `hidden: true` y todo componente de un grupo `hidden`** — no
 solo los tipos de la lista. `biometric`, `qr` y `barcode` **no** están excluidos por código
 (aparecen como columna del template), lo que no los vuelve utilizables en la
 práctica para `biometric` (necesita cámara); para `qr`/`barcode` ver §3.13 (una lectura nueva nunca entra por carga
-masiva: el servidor la rechaza con `P0012`).
+masiva: el servidor la rechaza con `P0012`). `georeference` sí está excluido: no existe carga masiva de
+puntos ni de lecturas (§3.13.2).
 
 > **[gap abierto, ops #5865]** `age` está excluido de la **validación** de las
 > filas de un CSV ya subido (`src/utils/bulkUploadValidation.ts`), igual que
@@ -747,8 +748,7 @@ info_text  calculation  conditional  link_required  auto_id  user  role  age
 ```
 
 Cualquier `type` fuera de esa lista no existe — no lo inventes. (`barcode` está
-documentado en §3.13; `georeference` tiene su propia pieza — no lo configures a
-ciegas desde esta skill.)
+documentado en §3.13.1 y `georeference` en §3.13.2.)
 
 Todo componente comparte: `id, type, label, required, hidden?, hiddenOnMobile?,
 groupId?, conditionalDisplay?, placeholder?, helpText?`.
@@ -915,10 +915,10 @@ masiva.
 { "id": "comp-ubicacion-visita", "type": "location", "label": "Ubicación de la visita", "required": false }
 ```
 
-`biometric` (§3.12) y `qr` (§3.13) comparten con estos el patrón de "maestro vía
-shared_resource", pero **sus valores SÍ viven en `response_data`** — `biometric`
-como objeto, `qr` como string plano + claves hermanas — por eso no están en este
-grupo. `biometric` además escribe
+`biometric` (§3.12), `qr`/`barcode` (§3.13) y `georeference` (§3.13.2) comparten con estos el patrón de
+"maestro vía shared_resource", pero **sus valores SÍ viven en `response_data`** — `biometric` y
+`georeference` como objeto, `qr`/`barcode` como string plano + claves hermanas — por eso no están en
+este grupo. `biometric` además escribe
 una traza aparte en `biometric_audit` (que, ojo, **no** se borra en cascada al
 borrar el form: queda huérfana por `SET NULL`).
 
@@ -1632,12 +1632,13 @@ enviar respuestas por las tools `forms_submit_*`:
 | SQLSTATE | Token | Cuándo | Qué hacer |
 |---|---|---|---|
 | `P0011` | `MASTER_CODE_EXISTS` | Se intenta guardar en un maestro con `uniqueCode` un código que ya existe vivo (también si solo choca por la forma sin ceros de un GTIN) | No se duplicó nada. Usá otro código o editá el elemento existente. Terminal |
-| `P0012` | `CAPTURE_CHANNEL_REQUIRED` | Una **lectura nueva** (`qr`/`barcode` en `read`, `biometric` en `match`) llegó sin la marca de canal de la app | Es la regla, no un fallo: **un agente MCP, una carga masiva o una integración NO pueden crear lecturas**; solo la app o el navegador con sesión humana. Dejá el campo vacío o que lo llene una persona |
+| `P0012` | `CAPTURE_CHANNEL_REQUIRED` | Una **lectura nueva** (`qr`/`barcode` en `read`, `biometric` en `match`, `georeference` en `read`) llegó sin la marca de canal de la app | Es la regla, no un fallo: **un agente MCP, una carga masiva o una integración NO pueden crear lecturas**; solo la app o el navegador con sesión humana. Dejá el campo vacío o que lo llene una persona |
 | `P0013` | `READ_NOT_VALIDATED:<motivo>` | La lectura no cruza con el maestro. Motivos: `not_found`, `duplicate`, `match_id_mismatch`, `not_readable`, `below_threshold` | Revisá que el código siga en el maestro, que esté una sola vez, que `__match_id` sea el `idField` de esa fila y que quien envía pueda leer el recurso. Terminal |
 | `P0016` | `CLIENT_UPDATE_REQUIRED` | Una app vieja (APK o PWA sin actualizar) mandó un maestro solo-captura con un código inventado, o un `barcode` obligatorio y visible vacío | Actualizar la app. No es un error de configuración |
 | `22023` | — | Configuración inválida al guardar el formulario (`mode`, `masterSource`, `formats`, `uniqueCode`, `resourceId`/`matchField`/`idField` ausentes o fuera del `column_mapping`, maestro dentro de un repetidor…) | Corregí el schema; nunca se guarda un formulario con una config rota |
 
-(`P0014` y `P0015` son otra cosa: opciones y patrón de texto.) Una app **vieja** que ve un
+(`P0014` y `P0015` son otra cosa: opciones y patrón de texto; `P0017` y `P0018` son de la georreferencia,
+§3.13.2.) Una app **vieja** que ve un
 `barcode` solo muestra «Tipo de componente no soportado» en ese campo; si es obligatorio y visible,
 ese formulario no se puede enviar desde esa app hasta que se actualice.
 
@@ -1649,6 +1650,208 @@ ese formulario no se puede enviar desde esa app hasta que se actualice.
 - No intentes "cargar" lecturas con `forms_submit_*`, carga masiva o migración: se rechazan con `P0012`
   a propósito (garantía de que alguien realmente escaneó). Podés cargar el resto de los campos.
 - No uses un `qr`/`barcode` maestro dentro de un grupo repetidor (la unicidad es por elemento).
+
+#### 3.13.2 `georeference` — georreferencia con geocerca contra un maestro (IN3) — [verificado contra la integración fase 1.2]
+
+Desde la fase 1.2 existe el tipo **`georeference`** («Georreferencia»). Sirve para **no dejar enviar un
+formulario si el operario no está donde dice estar**: el formulario de ronda le pide que declare en qué
+puesto está y solo lo deja responder si el GPS de su teléfono cae dentro del radio de ese puesto. No es
+`location` (§3.4): `location` solo guarda una coordenada en `form_locations` y nunca verifica nada.
+Como `qr`/`barcode`, juega UNO de dos roles según `geoConfig.mode`:
+
+| Rol | `mode` | Qué hace | Cuándo |
+|---|---|---|---|
+| **Maestro** (el formulario ES la lista de puntos) | `"master"` | Fija el punto de UN elemento: GPS tomado en el sitio, o una dirección que Azure Maps convierte en coordenadas y que el administrador confirma en un mapa | Alta de los puestos de control, sedes, equipos fijos |
+| **Lectura** (el formulario USA la lista) | `"read"` | Captura el GPS del teléfono y lo mide contra el maestro; **solo deja enviar si `distancia + precisión ≤ umbral`** | La ronda, la visita, el reporte de campo |
+
+**Configuración.** Estos cuatro ejemplos están verificados contra el validador TS de la integración
+(`validateGeoReferenceConfig`, `shared/derivedFields/schemaValidation.ts`) y contra su espejo SQL
+(`forms_validate_geo_config`) con un recurso compartido real: no devuelven errores ni avisos. Los
+nombres de columna son los de TU recurso compartido (se derivan del label, R12) y `resourceId` es su uuid.
+
+```json
+{
+  "id": "comp-ubicacion-puesto", "type": "georeference", "label": "Ubicación del puesto", "required": true,
+  "geoConfig": { "mode": "master", "allowGps": true, "allowAddress": true, "addressCountry": "CO" }
+}
+```
+Lectura **sin prefiltro** (busca el puesto dentro del radio):
+```json
+{
+  "id": "comp-ubicacion-ronda", "type": "georeference", "label": "Ubicación en el puesto", "required": true,
+  "geoConfig": {
+    "mode": "read",
+    "resourceId": "<uuid-del-shared_resource-maestro>",
+    "idColumn": "id_del_puesto",
+    "labelColumn": "nombre_del_puesto",
+    "locationColumn": "ubicacion_del_puesto",
+    "thresholdMeters": 50
+  }
+}
+```
+Lectura **con prefiltro** (el operario elige el puesto en una lista y se mide solo contra ese; el ancla va
+en el mismo formulario, antes o después):
+```json
+{ "id": "comp-puesto", "type": "select", "label": "Puesto de la ronda", "required": true,
+  "dataSource": { "type": "shared_resource", "resourceId": "<uuid-del-shared_resource-maestro>",
+                  "valueField": "codigo_del_puesto", "labelField": "nombre_del_puesto" } }
+```
+```json
+{
+  "id": "comp-ubicacion-ronda", "type": "georeference", "label": "Ubicación en el puesto", "required": true,
+  "geoConfig": {
+    "mode": "read", "resourceId": "<uuid-del-shared_resource-maestro>",
+    "idColumn": "id_del_puesto", "labelColumn": "nombre_del_puesto", "locationColumn": "ubicacion_del_puesto",
+    "thresholdMeters": 50,
+    "dynamicFilter": { "dependsOn": "comp-puesto", "field": "codigo_del_puesto" }
+  }
+}
+```
+Dentro de un **repetidor** (una medición por fila, cada una contra su propia ancla): los dos componentes
+anteriores con `"groupId": "grp-ronda"` y el grupo `{ "id": "grp-ronda", "isRepeater": true, ... }`; el
+ancla tiene que estar en el mismo repetidor (o en la raíz).
+
+| Clave de `geoConfig` | Modo | Significado |
+|---|---|---|
+| `mode` | ambos | `"master"` o `"read"`. Cualquier otro valor se rechaza (`22023`), no se degrada a un default |
+| `allowGps`, `allowAddress` | maestro | Booleanos; **al menos uno en `true`**. `allowAddress` suma el flujo «dirección → Azure Maps → mapa de confirmación»; el GPS en el sitio siempre es la salida para puestos rurales o mineros |
+| `addressCountry` | maestro | País de las direcciones, ISO-3166 alfa-2 en mayúsculas. Ausente = `CO`. Con cualquier país distinto de `CO` ninguna dirección se acepta directo: siempre pide confirmar el pin en el mapa |
+| `resourceId` | lectura | Uuid del recurso compartido del maestro, **del mismo proyecto** que el formulario |
+| `idColumn` | lectura | Columna con el **id inmutable** del elemento (se guarda en `<id>__match_id`). Usá el `auto_id` del maestro o su PK; con otra columna el validador avisa (warning `id_column_unstable`) |
+| `labelColumn` | lectura | Columna con el nombre que se le muestra al operario y queda en la evidencia |
+| `locationColumn` | lectura | Columna con el punto del elemento. Tiene que salir de un componente `georeference` en `master` del formulario origen del recurso |
+| `thresholdMeters` | lectura | Radio de tolerancia: **entero entre 5 y 1000**. Ausente = 50 |
+| `dynamicFilter` | lectura | Opcional: **solo** `{dependsOn, field}` (comparación exacta; nada de `filterMode`, `matchMode` ni `filters`). `dependsOn` = un `select` o `radio` de selección única, o un `qr`/`barcode` en lectura. `field` = columna del recurso que se compara con el valor del ancla |
+
+**Reglas de configuración que el builder tiene que conocer** (todas rechazan con `22023` al guardar con
+`forms_create_form` / `forms_update_form`; el mensaje dice cuál):
+- Las claves de un modo no se mezclan con las del otro (`thresholdMeters` en un maestro es error).
+- **Un solo maestro por formulario y fuera de repetidores**: una columna del recurso es un valor por respuesta.
+- `idColumn`, `labelColumn`, `locationColumn` y `dynamicFilter.field` tienen que estar en el `column_mapping` del
+  recurso; un nombre mal escrito NO se convierte en «sin filtro», es un error.
+- Un `read` **obligatorio** no puede tener `conditionalDisplay`, `hidden: true` ni `hiddenOnMobile: true`, ni en el
+  componente, ni en su grupo, ni en su ancla: el cliente nunca exige un campo oculto y el servidor sí.
+- El recurso se vuelve a validar en **cada envío**: si el maestro cambia después (se borra el recurso, se saca la
+  columna del punto), el envío siguiente cae con `22023` `GEO_CONFIG_INVALID`, no con un error de base de datos.
+
+**Qué guarda la respuesta.** El valor del maestro es un objeto (números JSON, nunca texto); en una lectura
+`<id>` es la medición del teléfono y las hermanas son planas (en un repetidor, arreglos alineados por índice,
+como el resto de los tipos). Los sufijos salen de `src/utils/scanFieldKeys.ts`: no los hardcodees.
+
+| Clave | Valor | Quién lo decide |
+|---|---|---|
+| `<id>` (maestro) | `{latitude, longitude, lat, lng, origin, accuracy?, address_input?, geocode?, threshold_m?}`. `origin`: `gps_en_sitio` (con `accuracy` > 0 y ≤ 50), `direccion`, `direccion_ajustada` o `coordenadas` (sin `accuracy`). `threshold_m` = umbral propio del elemento, entero 5..1000. Si vienen las dos parejas de coordenadas tienen que ser iguales. Una clave que no está en esta lista → `22023` | Quien llena el maestro; el servidor valida la forma |
+| `<id>` (lectura) | `{latitude, longitude, lat, lng, accuracy, capture_method: "gps"}` | El teléfono (la medición) |
+| `<id>__match_id` | Valor de `idColumn` del elemento elegido | El cliente lo propone; el servidor lo valida |
+| `<id>__geo` | `{status: "verified", element_id, element_label, distance_m, accuracy_m, threshold_m, threshold_source: "element" \| "component", element_point, element_threshold_m, verified_by: "server" \| "client"}` | **El servidor lo reescribe entero**: lo que mande el cliente se descarta |
+
+La hora de la evidencia es la de la respuesta. El valor de una lectura **no se arrastra** de otra respuesta
+(el prefill por PK lo descarta): una versión nueva de un registro exige medir de nuevo en el sitio.
+
+**La regla de la geocerca.**
+- Pasa solo si `distancia + precisión ≤ umbral`, sin redondear. `precisión` es la que reporta el GPS del
+  teléfono: a 30 m con un GPS de ±35 m no pasa un umbral de 50, y el operario ve el mensaje de margen.
+- **Umbral** = el `threshold_m` del propio elemento del maestro, si lo trae; si no, `thresholdMeters` del
+  componente; si no, 50 (`threshold_source` dice cuál se usó). Sirve para el puesto de monte que necesita 30 m
+  en un maestro de 50.
+- **Con prefiltro** se mide solo contra el elemento cuyo `field` es igual al ancla de esa fila; un ancla vacía
+  nunca amplía el universo. **Sin prefiltro** se buscan los elementos cuyo radio contiene al operario; si hay
+  dos o más, el operario elige (cualquier candidato válido es aceptable).
+- El servidor no le cree al teléfono: vuelve a buscar el elemento vivo por `idColumn`, lee su punto y su umbral
+  y recalcula la distancia. Un `__geo` o un `__match_id` manipulados terminan con los valores del servidor o
+  rechazados. La geocerca prueba **consistencia**, no verdad: un simulador de GPS no se detecta.
+- Si el punto de un elemento cambia mientras el operario está sin red, el servidor lo rechaza al sincronizar
+  (`P0018`). Un cambio solo del umbral no es un rechazo: el servidor recalcula con el vigente.
+
+**Qué puede y qué no puede hacer un agente (MCP).**
+- **Puede** definir el componente (`forms_create_form` / `forms_update_form`; `forms_get_form` devuelve el
+  `geoConfig`), crear el recurso compartido (§4.1) y **cargar los elementos del maestro** con
+  `forms_submit_private_response`, dando el punto con `origin: "coordenadas"` (la interfaz nunca produce ese
+  origen; la vista lo rotula «Coordenadas cargadas, sin medición»). Escribir en el maestro no es una lectura:
+  no lleva marca de canal.
+```json
+{ "comp-ubicacion-puesto": { "latitude": 6.2482625, "longitude": -75.588032, "lat": 6.2482625, "lng": -75.588032,
+                              "origin": "coordenadas", "threshold_m": 30 } }
+```
+- **No puede** hacer lecturas: es la regla `P0012` de §3.13.1, también para `georeference` en `read`. Y un
+  formulario con la georreferencia **obligatoria** no se puede enviar por MCP **a propósito**: sin el valor, el
+  servidor responde `GEO_REQUIRED`. Para probarlo, pedile a una persona que lo llene desde la app.
+- **No puede** geocodificar direcciones: la geocodificación asistida y el mapa son de la pantalla del maestro
+  (la carga del maestro en v1 es uno a uno). Para un agente, las coordenadas.
+
+**Receta (en este orden).**
+1. Formulario maestro: un `georeference` en `master`, un `auto_id` y los campos descriptivos (código, nombre).
+   Recomendado: la PK del código con `forms_set_form_pk` (R10/R11), así corregir un punto es volver a enviar el
+   mismo código y la versión nueva reemplaza a la vieja. El elemento nuevo trae otro `auto_id`: quien midió
+   contra el viejo (por ejemplo, sin red) cae con `GEO_ELEMENT_UNAVAILABLE` y vuelve a medir.
+2. `forms_create_shared_resource` desde ese formulario con las columnas que vas a usar: el `auto_id`, el
+   código, el nombre y **el componente `georeference`** (su columna publica el punto como JSON en texto).
+3. Cargá los puestos (por la UI uno a uno, o por MCP como arriba). La semilla de desarrollo de forms-dynamo
+   (`db/dev-seed/20_in3.sql`) arma un ejemplo completo con 6 puestos públicos, rondas con y sin prefiltro y con repetidor.
+4. Creá los formularios de lectura. Con prefiltro, el ancla es una lista (`select`) cuyo `valueField` es la
+   misma columna que `dynamicFilter.field`.
+5. Probá el flujo con una persona y un teléfono en el sitio (o con la ubicación simulada de las opciones de
+   desarrollador del teléfono, solo en desarrollo).
+
+**Errores (solo `message` llega al cliente; formato `GEO_<MOTIVO>:<component_id>[:<N>]: <texto>`, con `N` = la
+fila del repetidor contada desde 1; nunca llevan coordenadas).** Un agente que arma o prueba un formulario
+los ve al enviar con las tools `forms_submit_*`:
+
+| SQLSTATE | Token | Cuándo | Qué hacer |
+|---|---|---|---|
+| `P0012` | `CAPTURE_CHANNEL_REQUIRED` | Una lectura nueva sin la marca de canal de la app (un agente, una integración o la credencial M2M) | Es la regla (§3.13.1). Que la llene una persona desde la app |
+| `P0017` | `GEO_REQUIRED` | Obligatorio y sin valor | Terminal. Medir de nuevo en el sitio |
+| `P0017` | `GEO_NOT_VERIFIED` | La lectura no es un GPS válido (`capture_method` distinto de `gps`, precisión ausente o ≤ 0), no trae `__match_id`, o el ancla de la fila está vacía o no coincide con el elemento medido | Terminal. Elegir el puesto y medir de nuevo |
+| `P0017` | `GEO_OUT_OF_RANGE` | `distancia + precisión` supera el umbral | Terminal. Acercarse al puesto, o salir a cielo abierto si el GPS tiene mucho margen |
+| `P0017` | `GEO_MASTER_UNREADABLE` | El que envía no puede leer el recurso del maestro (también un enlace de tarea anónimo contra un recurso que no es público) | Dar acceso al recurso, o no usar la georreferencia en ese formulario |
+| `P0017` | `GEO_ELEMENT_AMBIGUOUS` | El `idColumn` está repetido en el maestro | Arreglar el maestro: el id tiene que ser único |
+| `P0017` | `GEO_ELEMENT_NO_POINT` | El elemento no tiene un punto legible, o su `threshold_m` está fuera de 5..1000 | Corregir el elemento en el maestro |
+| `P0018` | `GEO_ELEMENT_UNAVAILABLE` | El elemento elegido ya no está vivo en el maestro | Terminal. Medir de nuevo (refresca el maestro) |
+| `P0018` | `GEO_ELEMENT_CHANGED` | El punto del elemento cambió desde que el teléfono lo descargó | Terminal. Medir de nuevo en el sitio |
+| `22023` | `GEO_CONFIG_INVALID` / `GEO_MASTER_INVALID` | La configuración dejó de ser válida, o el valor del maestro tiene mala forma (`origin` desconocido, latitud fuera de rango, coordenadas como texto, parejas distintas, `accuracy` en un origen que no la lleva, clave extra) | Corregir el schema o el valor |
+
+`P0017` y `P0018` son terminales: el cliente móvil no ofrece «Reintentar» (el único camino es descartar y volver
+a llenar el registro en el sitio). Una app **vieja** (APK o PWA sin actualizar) muestra «Tipo de componente no
+soportado» en el campo y, si es obligatorio, el servidor le responde `GEO_REQUIRED` con «necesita la versión
+nueva de la app».
+
+**Dónde se ve la evidencia (v1).**
+- **Respuestas:** una insignia por lectura, por fila en los repetidores: «Verificado por el servidor · Puesto 8 ·
+  12 m · ±8 m · umbral 50 m (del elemento)»; «Verificado en el dispositivo» si `verified_by` es `client`. El
+  maestro muestra las coordenadas, el origen («GPS en sitio ±6 m», «Dirección», «Dirección ajustada», «Coordenadas
+  cargadas, sin medición») y «Ver ubicación».
+- **CSV:** `"lat, lng"` y, solo en formularios que tienen el tipo, las columnas `<etiqueta> (elemento)`,
+  `(distancia m)`, `(precisión m)`, `(umbral m)` y `(verificación)`. El CSV de los demás formularios no cambia.
+- **PDF genérico y plantillas con overlay** (`forms-pdf-builder`): fuente `georeference` con los formatos
+  `latlng`, `link` y `geo_verificacion` («Verificado: Puesto 8 · 12 m · ±8 m · umbral 50 m»). Este último solo
+  existe para un componente en `read`.
+- **Fabric y Analytics** no tienen todavía las columnas de evidencia: el tipo llega al pivote como texto.
+
+**Sin red.** Funciona si el maestro se precacheó (el formulario declara el `resourceId`): el teléfono mide contra
+la copia local, encola, y el servidor revalida al sincronizar. Sin copia y sin red, el campo bloquea con «No hay
+datos del maestro en este dispositivo». Carga masiva: `georeference` está excluido (no existe carga masiva de
+puntos ni de lecturas), así que uno obligatorio deja cada fila de la plantilla en «Campo requerido».
+
+**Sensibilidad.** El valor de una lectura es el GPS de una persona: el diccionario de campos lo clasifica
+`alto_riesgo` / `ubicacion`, igual que `location`. No cambia la operación del cliente: la exigencia de
+consentimiento (§4.8) depende de la configuración del formulario, no de esa clase.
+
+**Interruptor de emergencia.** Existe en el servidor (`FORMS_GEO_ENFORCEMENT_ENABLED` en `private.app_config`,
+sin tool MCP, se cambia con una migración): apagado, el servidor deja la medición como vino y rotula la evidencia
+«Verificado en el dispositivo». No apaga la regla de canal ni la forma del maestro. Es una decisión de
+emergencia de Daniel; nunca la propongas como parte de un formulario.
+
+**Qué NO hacer.**
+- No pongas un `georeference` en `read` sin `idColumn`, `labelColumn` y `locationColumn`: el formulario no se
+  puede guardar. Y no apuntes `locationColumn` a una columna que no sea el punto de un `georeference` maestro.
+- No uses `thresholdMeters` en un maestro, ni un umbral de 0 o de miles de metros: una geocerca de 5 a 1000 m.
+- No marques `required` un `read` (ni su ancla) con `conditionalDisplay` o `hidden`.
+- No uses un `georeference` maestro dentro de un repetidor, ni dos maestros en el mismo formulario.
+- No cargues coordenadas con `origin: "gps_en_sitio"` ni `accuracy` si no las midió un teléfono en el sitio:
+  para un agente el origen honesto es `coordenadas`.
+- No prometas verificar por MCP, por carga masiva ni por integración: las lecturas las hace una persona con la app.
+- No uses la georreferencia como prueba de presencia fuerte: detecta lo trivial (responder desde la casa, un
+  agente), no un GPS simulado.
 
 ### 3.14 Grupos y repetidores (`FormGroup`)
 
@@ -2455,7 +2658,8 @@ te toca a vos:
   (`OFFLINE_INCOMPATIBLE_TYPES` en `src/utils/offlineCompatibilityUtils.ts`). Basta
   UN componente de ese tipo para que el form entero no pueda marcarse offline.
 - Todo el resto del catálogo funciona offline, incluidos `signature` (canvas local),
-  `image_*`/`file_*`, `biometric` (modelos ya empaquetados) y los lookups por
+  `image_*`/`file_*`, `biometric` (modelos ya empaquetados), `georeference` en lectura (mide
+  contra el maestro precacheado y el servidor revalida al sincronizar, §3.13.2) y los lookups por
   `shared_resource` (se pre-descargan con el form). `location` funciona pero **sin
   mapa** — el GPS del navegador anda offline, los tiles de Leaflet no se cachean.
 - **`pk_prefill_enabled` NO funciona offline**: el sistema offline solo soporta el
