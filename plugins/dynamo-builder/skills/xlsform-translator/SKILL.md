@@ -247,7 +247,7 @@ mano): `comp-<name>` en minúsculas, `group-<name>`.
 | `image` + `appearance signature` | `signature` | |
 | `file` | `file_single` (`maxFiles:1`) | si agregás `acceptedFileTypes`, son **extensiones con punto** (`[".pdf"]`), no MIME |
 | `audio`, `video`, `background-audio` | — | los contenedores de adjuntos no aceptan audio/video (`blocker` si es obligatorio) |
-| `barcode` | `text` | `D_BARCODE`: `qr` modo `read` solo si el código matchea un maestro (a mano) |
+| `barcode` | `barcode` o `qr` nativo según el papel del código (hoy el script aún emite `text`; reemplazo a mano) | `D_BARCODE`: `read` si hay maestro, `generate`+`capture` si el form es el maestro, `text` si es solo evidencia — §3.1.1 |
 | `note` | `info_text` con `content`; con `${x}` → `dynamicContent` (`form_component`, `operation:"value"`) | lookups: §5.4 |
 | `acknowledge` / `trigger` | `checkbox` de una opción `{label:"Confirmo", value:"OK"}` | `D_ACK` (`link_required` a mano si el "acepto" es abrir un enlace) |
 | `calculate` | según la expresión (§4.4) o se descarta si nadie lo usa | |
@@ -258,6 +258,61 @@ mano): `comp-<name>` en minúsculas, `group-<name>`.
 | `xml-external`, `csv-external` | no es pregunta: declara una fuente externa | §5 |
 | `child_form`, `parent_form` (Smap) | — | flujo entre forms → plantilla de tarea (`forms-builder`, plantillas de tarea); fuerza nivel D |
 | KoBo `begin_kobomatrix`/`begin_score`/`begin_rank` | — | `blocker`; matriz = un grupo con un componente por columna, a mano |
+
+### 3.1.1 `barcode` → `D_BARCODE` (componente nativo `barcode`/`qr`, no `text`)
+
+DynamoForms (fase 1.2) tiene el tipo **`barcode`** y el `qr` ahora lee y captura códigos de terceros.
+Un `barcode` de XLSForm ya no se degrada a `text`: se traduce al componente nativo, y **qué
+configuración lleva depende de qué papel juega ese código**. La decisión es del dueño del formulario
+(`D_BARCODE`); el agente la propone con esta tabla y verifica la respuesta contra el formulario fuente.
+La config y los códigos de error están en `forms-builder` §3.13.1 (acá no se repiten).
+
+> **Estado del script:** `xlsform_translate.py` todavía emite `text` para `barcode` y registra
+> `D_BARCODE` + el aviso `W_TYPE_DOWNGRADED`. El script NO elige entre las opciones de abajo: tomá la
+> decisión y reemplazá el componente del borrador **a mano** (el borrador sigue siendo válido mientras
+> tanto, solo pierde el escaneo). Mientras no se actualice, `D_BARCODE` no existe como clave de
+> `policy.json` con estos valores.
+
+**Paso 1 — ¿qué simbología escanea la pregunta?** En ODK/KoBo/Smap, `barcode` lee QR **y** códigos
+de barras 1D. En DynamoForms son dos tipos. Preguntá (o mirá un ejemplo real): si lo que se escanea
+es un **QR**, usá `qr`; si es una **barra** (Code 128, Code 39, EAN-13/8, UPC-A, ITF), usá `barcode`.
+Si el XLSForm no lo dice, `formats` se deja ausente (acepta los 6 formatos).
+
+**Paso 2 — ¿qué papel juega el código?**
+
+| Papel en el formulario fuente | Señales en el XLSForm | Se traduce a |
+|---|---|---|
+| **Lectura contra una lista**: el código se escanea para identificar un elemento que ya existe (equipo, producto, persona) | La respuesta alimenta un `pulldata`/`search()`/`select_*_from_file`/`choice_filter` que trae datos del elemento; o la hoja de la lista existe | `barcode` (o `qr`) con `mode: "read"`, `resourceId` del **maestro** (§5.2: form maestro + `shared_resource`), `matchField` = columna del código, `idField` = un `auto_id` del maestro, `displayFields` = 1 o 2 columnas descriptivas |
+| **El formulario ES la lista**: el código se escanea para dar de alta el elemento y otros formularios lo buscan después | El formulario registra el elemento (inventario, alta de activos) y el código es uno de sus atributos; otros XLSForms lo consumen | `barcode` (o `qr`) con `mode: "generate"` (nombre heredado: significa «maestro»), `masterSource: "capture"` (el código ya viene impreso), `uniqueCode: true`, y PK `auto_id` en el form |
+| **El código lo inventa el formulario** (raro en XLSForm) | Se genera un `uuid()`/`once(...)` y se muestra | `masterSource: "generate"` (o `"generate_or_capture"` si a veces ya existe) con `uniqueCode: true` |
+| **Solo evidencia**: se guarda el valor escaneado, nadie lo cruza ni exige unicidad (p. ej. un serial anotado) | Ninguna expresión ni hoja lo usa | **Sin decisión del SDD**: dejalo como `text` (lo que emite el script hoy) y registralo como decisión abierta para el dueño. No lo conviertas en maestro: `uniqueCode` obligaría a que no se repita y el formulario fuente no lo exigía |
+
+**Reglas al traducir:**
+1. **El maestro se construye antes que el formulario que lo lee.** Entra al grafo de dependencias
+   (§5.5) como cualquier otra fuente: el formulario de lectura va después. Sin maestro creado no hay
+   `resourceId` y el campo no valida.
+2. **`required` se traduce igual** (`required: true` en `read` exige que haya match, no solo un escaneo).
+3. **Un `barcode` repetido en `repeat`** se traduce a `read` dentro del repetidor (arreglos alineados por
+   índice); un `barcode` **maestro** no puede ir en un repetidor (se rechaza con `22023`).
+4. **No migres datos viejos como lecturas.** Los valores históricos de un `barcode` entran como `text`
+   plano o se cargan al maestro; el servidor rechaza con `P0012` toda lectura nueva que no venga de la
+   app (una carga masiva o una migración no pueden fabricar lecturas).
+5. **Avisos del traductor** (`W_TYPE_DOWNGRADED`, severidad `review`) se resuelven cuando el dueño
+   contestó el paso 2; si no contestó, el campo queda como `text` y el aviso sigue abierto.
+
+**Ejemplo verificado** (lectura de un equipo por código de barras, contra el maestro `equipos`;
+`validateScanConfig` no devuelve errores ni avisos):
+```json
+{
+  "id": "comp-codigo-equipo", "type": "barcode", "label": "Código del equipo", "required": true,
+  "barcodeConfig": {
+    "mode": "read",
+    "resourceId": "<uuid-del-shared_resource-equipos>",
+    "matchField": "codigo", "idField": "equipo_id", "displayFields": ["nombre"],
+    "formats": ["code_128", "ean_13"]
+  }
+}
+```
 
 ### 3.2 Appearances
 
@@ -513,7 +568,7 @@ del mismo grupo y con la misma visibilidad se colapsan en **un** `info_text` vis
 - **¿Se guarda el valor?** (`D_PERSIST_LOOKUP`): `display` (default) = `info_text` visible, que se
   persiste con su texto resuelto; `hidden` = solo se muestra si alimenta un derivado.
 - Agregados `count/list/min/max` → `operation` homónima; `sum/mean` → sin equivalente.
-- `dependsOn` de un `info_text` admite `select radio checkbox user text date number qr`; otra
+- `dependsOn` de un `info_text` admite `select radio checkbox user text date number qr barcode`; otra
   llave → aviso `W_CONTROLLER_NOT_ELIGIBLE`.
 - Por MCP/API el servidor **no resuelve** este `dynamicContent`: un envío programático debe
   mandar el valor ya resuelto si un derivado lo lee.
@@ -653,7 +708,7 @@ preguntas form por form. Cada clave también existe como flag (las flags pisan a
 | `text_numbers` (`--text-numbers`) | `D_TEXT_NUMBERS` | `pattern` · `number` | `pattern` |
 | `date_format` (`--date-format`) | `D_DATE_FORMAT` | `DD/MM/YYYY` · `YYYY-MM-DD` · `MM/DD/YYYY` | `DD/MM/YYYY` |
 | `lang` (`--lang`) | idioma | sufijo de `label::` | `settings.default_language` |
-| `barcode`, `ack` | `D_BARCODE`, `D_ACK` | solo `text` / `checkbox` automáticos; `qr` read y `link_required` van a mano | — |
+| `barcode`, `ack` | `D_BARCODE`, `D_ACK` | el script emite `text` / `checkbox`; `barcode`/`qr` nativo (§3.1.1) y `link_required` se resuelven a mano con el dueño | — |
 
 Decisiones sin clave (siempre a mano): `D_MASTER_FOR_SOURCE` y `D_COLUMN_MAP` (se resuelven en
 `--sources`), `D_PK` (`forms_set_form_pk`), `D_DEFAULT_STATIC`, `D_LABEL_HTML` (se quitan
