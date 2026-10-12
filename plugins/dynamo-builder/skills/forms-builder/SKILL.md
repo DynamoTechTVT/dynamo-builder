@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project: the 27 field types, the 4 intake typologies (public, private, bulk upload, task template), shared resources, task templates, PK and activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist for a zero-context agent building a production-quality form end-to-end. Translating an XLSForm (ODK/KoBo/Smap) into DynamoForms is NOT done here: use the xlsform-translator skill, which targets this document.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project: the 29 field types (including barcode/QR scanning and master-list reads), the 4 intake typologies (public, private, bulk upload, task template), shared resources, task templates, PK and activation/deactivation modes, notifications, PDF templates, attachments, analytics, consent, project roles and form access, folders, cross-form cascades, scheduled rules, blocking rules, conditional display, repeaters, offline. Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules as a checklist for a zero-context agent building a production-quality form end-to-end. Translating an XLSForm (ODK/KoBo/Smap) into DynamoForms is NOT done here: use the xlsform-translator skill, which targets this document.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -273,9 +273,10 @@ sin dejar datos huérfanos (ver R10/R11).
 `file_multiple`, `image_single`, `image_multiple`, `info_text`, `link_required`,
 `user`, `role`, `calculation`, `conditional`, `auto_id`. **Además se excluye
 TODO componente con `hidden: true` y todo componente de un grupo `hidden`** — no
-solo los tipos de la lista. `biometric` y `qr` **no** están excluidos por código
+solo los tipos de la lista. `biometric`, `qr` y `barcode` **no** están excluidos por código
 (aparecen como columna del template), lo que no los vuelve utilizables en la
-práctica para `biometric` (necesita cámara); para `qr` ver §3.13.
+práctica para `biometric` (necesita cámara); para `qr`/`barcode` ver §3.13 (una lectura nueva nunca entra por carga
+masiva: el servidor la rechaza con `P0012`).
 
 > **[gap abierto, ops #5865]** `age` está excluido de la **validación** de las
 > filas de un CSV ya subido (`src/utils/bulkUploadValidation.ts`), igual que
@@ -733,7 +734,7 @@ string plano.
 
 ## 3. Catálogo de tipos de componente
 
-**Los 27 tipos, lista cerrada** (`src/types/formComponentTypes.ts`,
+**Los 29 tipos, lista cerrada** (`src/types/formComponentTypes.ts`,
 `FORM_COMPONENT_TYPES` — es la fuente única, con un guard de consistencia en CI que
 valida los 4 sitios que la consumen):
 
@@ -741,11 +742,13 @@ valida los 4 sitios que la consumen):
 text  textarea  number  currency  date  time  email  phone
 select  radio  checkbox
 image_single  image_multiple  file_single  file_multiple
-signature  location  biometric  qr
+signature  location  biometric  qr  barcode  georeference
 info_text  calculation  conditional  link_required  auto_id  user  role  age
 ```
 
-Cualquier `type` fuera de esa lista no existe — no lo inventes.
+Cualquier `type` fuera de esa lista no existe — no lo inventes. (`barcode` está
+documentado en §3.13; `georeference` tiene su propia pieza — no lo configures a
+ciegas desde esta skill.)
 
 Todo componente comparte: `id, type, label, required, hidden?, hiddenOnMobile?,
 groupId?, conditionalDisplay?, placeholder?, helpText?`.
@@ -954,10 +957,10 @@ exacta, sin `filterMode`/`matchMode`): para `array_contains` o NIT dentro de un
 Dos whitelists más angostas que las de un `dataSource` normal (§4.1), propias
 de `dynamicContent.dataSources[]`:
 - **`dynamicFilter.dependsOn` de UN `info_text`** solo acepta como controlador
-  `select | radio | checkbox | user | text | date | number | qr` — más angosta que
+  `select | radio | checkbox | user | text | date | number | qr | barcode` — más angosta que
   el `dynamicFilter.dependsOn` de un `dataSource` normal (sin restricción de
   tipo). Un controlador fuera de esta lista no valida del lado del MCP; solo
-  falla silenciosamente en runtime. Cuando el controlador es un `qr` en modo
+  falla silenciosamente en runtime. Cuando el controlador es un `qr` o `barcode` en modo
   `read`, el motor **no** usa el string escaneado: redirige a la clave hermana
   `<fieldId>__match_id` (el `idField` heredado del maestro). Es lo que querés —
   pero explica por qué un filtro "por el QR" parece leer otra cosa.
@@ -966,7 +969,7 @@ de `dynamicContent.dataSources[]`:
   `select | radio | checkbox | user | text | textarea | number | currency |
   email | phone | date | time | calculation | conditional | info_text` —
   excluye `image_*`, `file_*`, `signature`, `location`, `biometric`,
-  `auto_id`, `link_required`, **y también `role`, `qr` y `age`** — que sí son
+  `auto_id`, `link_required`, **y también `role`, `qr`, `barcode` y `age`** — que sí son
   válidos en otros contextos (`role` como controlador de `conditionalDisplay`,
   `qr` como `dynamicFilter.dependsOn`, los dos acá arriba; `age` como
   controlador, §3.9): no extrapoles de una whitelist a otra. Se excluye además
@@ -1306,8 +1309,8 @@ va a corregir sola ni la "arregles" escribiendo el schema a mano por MCP sin pro
 `* info_text` solo cuenta, en AMBAS whitelists, si tiene `dynamicContent` configurado
 (un `info_text` estático no tiene valor calculado que evaluar); ese filtro extra lo
 aplica `isEligibleController`. **Excluidos a propósito de las dos**: `signature`,
-`location`, `image_*`, `file_*`, `link_required`, `biometric` — y tampoco están `qr`
-ni `auto_id`. Son presence-only o generados, y no sirven como disparadores de lógica
+`location`, `image_*`, `file_*`, `link_required`, `biometric` — y tampoco están `qr`,
+`barcode` ni `auto_id`. Son presence-only o generados, y no sirven como disparadores de lógica
 cross-field.
 
 **Comparaciones de orden — NO son iguales en los dos motores:**
@@ -1438,7 +1441,7 @@ código **no** lo excluye del template de bulk (§1.2): la columna aparece igual
 la uses. Sí funciona **offline**: los modelos de `face-api` ya viven en
 `/public/models` y el maestro va por shared_resource pre-descargado.
 
-### 3.13 `qrConfig` completo (para el tipo `qr`) — "Código QR"
+### 3.13 `qrConfig` y `barcodeConfig` (tipos `qr` y `barcode`) — "Código QR" y "Código de barras"
 
 Estructuralmente calcado del patrón `biometric` de arriba: dos modos
 independientes, con el mismo patrón de "maestro vía shared_resource".
@@ -1476,7 +1479,8 @@ trigger del maestro las ignora sin efecto colateral.
 "maestro" es, otra vez, un `shared_resource` normal creado a partir de un form
 con un campo `qr` en modo `generate` (+ los demás campos descriptivos que
 quieras exponer) — no hay módulo separado, igual que con `biometric`.
-`required: true` en modo `read` exige que exista match (`fieldId__match_id`
+(La descripción de esta sección es del `qr` clásico; para `barcode`, `masterSource`, `uniqueCode` y
+las lecturas de terceros ver §3.13.1.) `required: true` en modo `read` exige que exista match (`fieldId__match_id`
 poblado), no solo que se haya escaneado algo — un escaneo sin match no satisface
 un campo obligatorio. A diferencia de `signature`/`location` (§3.4), el valor de
 `qr` SÍ vive en `response_data` — no en `form_attachments` ni `form_locations`.
@@ -1486,6 +1490,165 @@ carga masiva ni en `OFFLINE_INCOMPATIBLE_TYPES`, así que ninguna de las dos lo 
 `read` necesita cámara y el maestro pre-descargado. Trátalo como **no verificado**: si
 el pedido lo necesita en bulk, offline o herencia de task template, construilo una vez
 y medí el comportamiento real antes de prometerlo.
+
+#### 3.13.1 `barcode`, códigos de terceros y los dos roles (maestro / lectura) — [verificado contra la integración fase 1.2]
+
+Desde la fase 1.2 existe el tipo **`barcode`** (código de barras 1D) y `qr` y `barcode` comparten el
+mismo bloque de configuración. Sirven para **códigos de terceros** (un QR o una barra que ya viene
+impreso en el equipo, el producto o la placa), no solo para códigos que genera el propio formulario.
+Un campo de código juega UNO de dos roles:
+
+| Rol | `mode` | Qué hace | Cuándo |
+|---|---|---|---|
+| **Maestro** (el formulario ES la lista de códigos) | `"generate"` (el nombre no cambió, para no migrar los `qr` viejos) | Genera un código, o captura uno que ya existe, y lo registra como un elemento de la lista | Alta del inventario: el equipo, el producto, la placa |
+| **Lectura** (el formulario USA la lista) | `"read"` | Escanea o digita un código y **solo lo acepta si existe una sola vez** en el maestro (un `shared_resource`) | Inspecciones, entregas, conteos |
+
+**Configuración (todas las claves son de `qrConfig` o `barcodeConfig` según el tipo).** Estos tres
+ejemplos están verificados contra `validateScanConfig` (`shared/derivedFields/schemaValidation.ts`):
+no devuelven errores ni avisos.
+
+```json
+{
+  "id": "comp-codigo", "type": "barcode", "label": "Código", "required": true,
+  "barcodeConfig": {
+    "mode": "generate",
+    "masterSource": "capture",
+    "uniqueCode": true,
+    "formats": ["code_128", "ean_13"]
+  }
+}
+```
+```json
+{
+  "id": "comp-qr-equipo", "type": "qr", "label": "Código del equipo", "required": true,
+  "qrConfig": {
+    "mode": "generate",
+    "masterSource": "generate_or_capture",
+    "payloadNamespace": "EQUIPO",
+    "uniqueCode": true,
+    "allowManualEntry": true
+  }
+}
+```
+```json
+{
+  "id": "comp-lectura", "type": "barcode", "label": "Código", "required": true,
+  "barcodeConfig": {
+    "mode": "read",
+    "resourceId": "<uuid-del-shared_resource-maestro>",
+    "matchField": "codigo",
+    "idField": "equipo_id",
+    "displayFields": ["nombre"],
+    "formats": ["code_128", "ean_13"],
+    "allowManualEntry": true
+  }
+}
+```
+
+| Clave | Aplica a | Significado |
+|---|---|---|
+| `mode` | `qr`, `barcode` | `"generate"` = maestro, `"read"` = lectura. Cualquier otro valor se rechaza (`22023`), no se degrada a un default |
+| `masterSource` | maestro | `"generate"` (el formulario inventa el código), `"capture"` (el operario escanea o digita un código que ya existe) o `"generate_or_capture"` (elige en cada registro). En `qr` ausente = `generate` (como siempre); en `barcode` es **obligatorio** |
+| `uniqueCode` | maestro | `true` = el servidor no deja dos elementos vivos con el mismo código. **Obligatorio** si `masterSource` es `capture` o `generate_or_capture`, y en todo `barcode` maestro. Un campo por formulario, fuera de repetidores. Solo `qr`/`barcode` (no lo uses en `text`: el lugar de la clave no está definido) |
+| `payloadNamespace` | maestro | Prefijo del valor **generado** (`EQUIPO:<token>`; en barras `<NS>-<12 caracteres>`). Solo se exige a valores generados: un código capturado de terceros no lleva prefijo. Se ignora en `read` |
+| `allowManualEntry` | ambos | `true` por defecto: botón «Digitar código» dentro del diálogo (sirve también para pistolas tipo teclado, que escriben y mandan Enter). `false` = solo cámara |
+| `formats` | solo `barcode` | Subconjunto de `code_128`, `code_39`, `ean_13`, `ean_8`, `upc_a`, `itf`. Ausente = los 6. Pedí solo los que de verdad se imprimen: menos formatos, menos lecturas falsas. Un valor fuera de la lista se rechaza (`22023`) |
+| `resourceId` | `read` | Id del `shared_resource` maestro (mismo proyecto que el formulario). Obligatorio |
+| `matchField` | `read` | Columna del recurso que contiene el código. Obligatorio, y tiene que estar en el `column_mapping` del recurso |
+| `idField` | `read` | Columna del recurso con el **id inmutable** del elemento. Obligatorio. Usá un `auto_id` del maestro: el texto del código puede cambiar (placa dañada), el `auto_id` no. Si es igual a `matchField`, el validador avisa (warning) |
+| `displayFields` | `read` | 0 a 2 columnas del recurso que se muestran para confirmar visualmente que es el elemento correcto (p. ej. `nombre`). Más de 2 se rechaza |
+
+**Qué guarda la respuesta.** `<id>` es un **string plano** (nunca un objeto) y las claves hermanas
+son planas; en un grupo repetidor cada clave es un **arreglo alineado por índice**, igual que el resto
+de los tipos. Los sufijos se declaran una sola vez en `shared/scan/scanConfig.ts` (`SCAN_KEY_SUFFIX`):
+no los hardcodees.
+
+| Clave | Valor |
+|---|---|
+| `<id>` | Lectura: el valor de `matchField` de la fila del maestro que hizo match, tal cual. Maestro: el código canónico (generado o capturado) |
+| `<id>__raw` | Lo leído, solo si difiere de `<id>` |
+| `<id>__format` | `qr_code`, `code_128`, `code_39`, `ean_13`, `ean_8`, `upc_a`, `itf` o `manual` (digitado) |
+| `<id>__origin` | `generated`, `captured` (maestro) o `found` (lectura) |
+| `<id>__match_id` | Valor de `idField` del elemento leído (lectura). Lo verifica el servidor |
+| `<id>__qr_url` / `<id>__code_url` | URL del PNG generado (QR maestro / Code 128 maestro), solo con `origin = generated` |
+
+Ninguna clave hermana entra al `column_mapping` de un recurso ni se pivotea en Fabric. Un código
+**capturado** no tiene PNG ni «Etiqueta»: solo los generados.
+
+**Receta del maestro de códigos (dos pasos que no se pueden saltar):**
+1. Creá el formulario maestro con el campo de código en modo `generate` (`uniqueCode: true`; con
+   `masterSource: "capture"` si los códigos ya vienen impresos por un tercero).
+2. Dale al maestro una **PK `auto_id`** con `forms_set_form_pk` (R10/R11) y dejá el código como un campo
+   normal con `uniqueCode`. Así cambiar el código de un elemento (placa dañada) es una **versión nueva
+   del mismo elemento** y conserva su historia. Si, en cambio, la PK ES el campo del código, el servidor
+   exige `pk_conflict_mode = "reject_unless_edit"` (si no, `22023` `pk_conflict_mode_required`).
+Después creá el `shared_resource` desde ese formulario (§4.1) y apuntá el `resourceId` de los
+formularios de lectura a él.
+
+**Cómo se identifica un código (clave canónica).** Cámara, digitado y servidor convergen en la misma
+clave: se recortan espacios y saltos, se normaliza Unicode, se rechaza vacío, controles o más de 512
+caracteres, y un número de 8, 12, 13 o 14 dígitos con dígito verificador GS1 válido se compara como
+GTIN-14 (así `012345678905` y `12345678905` son el mismo código). Todo lo demás se compara tal cual,
+distinguiendo mayúsculas. Implicación para vos: **no cargues códigos con espacios o ceros "a mano" en
+el maestro esperando que se normalicen en la lectura**; cargalos como vienen impresos.
+
+**Lectura: reglas que el builder tiene que conocer.**
+- Un código que no está en el maestro → «no está en la lista» y no hay acción de crear ni vincular.
+- Un código que aparece **dos o más veces** en el maestro → «repetido en la lista», sin match. Nunca se
+  elige uno. Arreglalo en el maestro (con `uniqueCode` esto ya no debería poder pasar).
+- `required: true` en `read` exige match, no solo "algo escaneado".
+- **El servidor revalida cada lectura nueva contra el maestro** al guardar (lista viva, un solo
+  elemento, `__match_id` igual a su `idField`, y el lector con permiso de leer el recurso). Un cliente
+  manipulado o una lista que cambió mientras el operario estaba sin red NO pasa: ver errores abajo.
+- Sin red funciona si el maestro se precacheó (el formulario declara el `resourceId`). La validación del
+  servidor igual corre al sincronizar.
+- Dentro de un repetidor el mismo código puede repetirse (p. ej. el mismo EAN en dos filas); el cliente
+  solo avisa «ya está en la fila N».
+
+**Biometría (`biometric` en `match`) — claves nuevas opcionales** (`§3.12`):
+```json
+{
+  "id": "comp-rostro", "type": "biometric", "label": "Rostro",
+  "biometricConfig": {
+    "mode": "match", "resourceId": "<uuid-recurso-rostros>",
+    "descriptorField": "rostro", "labelField": "nombre",
+    "confidenceThreshold": 0.65,
+    "thresholdField": "umbral",
+    "idField": "persona_id"
+  }
+}
+```
+`thresholdField` = columna numérica (0 a 1) del maestro con el umbral **por elemento**;
+`confidenceThreshold` queda de respaldo y debe estar en (0, 1]. `idField` = id inmutable del elemento
+(sin él se identifica por etiqueta y el validador avisa). El valor guardado suma `matchId`,
+`thresholdApplied` y `thresholdSource` (`element` o `component`): estas dos últimas las **escribe el
+servidor**, lo que mande el cliente se descarta. Si el puntaje no alcanza el umbral que calculó el
+servidor, rechaza con `P0013` `below_threshold`.
+
+**Códigos de error de la fase (solo `message` llega al cliente; formato
+`<TOKEN>[:<motivo>]:<component_id> — <texto>`).** Un agente que arma o prueba un formulario los ve al
+enviar respuestas por las tools `forms_submit_*`:
+
+| SQLSTATE | Token | Cuándo | Qué hacer |
+|---|---|---|---|
+| `P0011` | `MASTER_CODE_EXISTS` | Se intenta guardar en un maestro con `uniqueCode` un código que ya existe vivo (también si solo choca por la forma sin ceros de un GTIN) | No se duplicó nada. Usá otro código o editá el elemento existente. Terminal |
+| `P0012` | `CAPTURE_CHANNEL_REQUIRED` | Una **lectura nueva** (`qr`/`barcode` en `read`, `biometric` en `match`) llegó sin la marca de canal de la app | Es la regla, no un fallo: **un agente MCP, una carga masiva o una integración NO pueden crear lecturas**; solo la app o el navegador con sesión humana. Dejá el campo vacío o que lo llene una persona |
+| `P0013` | `READ_NOT_VALIDATED:<motivo>` | La lectura no cruza con el maestro. Motivos: `not_found`, `duplicate`, `match_id_mismatch`, `not_readable`, `below_threshold` | Revisá que el código siga en el maestro, que esté una sola vez, que `__match_id` sea el `idField` de esa fila y que quien envía pueda leer el recurso. Terminal |
+| `P0016` | `CLIENT_UPDATE_REQUIRED` | Una app vieja (APK o PWA sin actualizar) mandó un maestro solo-captura con un código inventado, o un `barcode` obligatorio y visible vacío | Actualizar la app. No es un error de configuración |
+| `22023` | — | Configuración inválida al guardar el formulario (`mode`, `masterSource`, `formats`, `uniqueCode`, `resourceId`/`matchField`/`idField` ausentes o fuera del `column_mapping`, maestro dentro de un repetidor…) | Corregí el schema; nunca se guarda un formulario con una config rota |
+
+(`P0014` y `P0015` son otra cosa: opciones y patrón de texto.) Una app **vieja** que ve un
+`barcode` solo muestra «Tipo de componente no soportado» en ese campo; si es obligatorio y visible,
+ese formulario no se puede enviar desde esa app hasta que se actualice.
+
+**Qué NO hacer.**
+- No pongas un `qr`/`barcode` en `read` sin `idField` (el campo no funciona y el formulario no se puede
+  volver a guardar hasta completarlo).
+- No uses `mode: "generate"` con `masterSource: "capture"` y esperes que el formulario invente códigos:
+  captura = el operario escanea uno que ya existe.
+- No intentes "cargar" lecturas con `forms_submit_*`, carga masiva o migración: se rechazan con `P0012`
+  a propósito (garantía de que alguien realmente escaneó). Podés cargar el resto de los campos.
+- No uses un `qr`/`barcode` maestro dentro de un grupo repetidor (la unicidad es por elemento).
 
 ### 3.14 Grupos y repetidores (`FormGroup`)
 
