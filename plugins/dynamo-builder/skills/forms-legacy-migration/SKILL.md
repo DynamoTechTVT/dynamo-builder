@@ -787,6 +787,16 @@ una fila **activa** de otro dueño sigue dando 23505.
   de `created` como «filas nuevas» cuando cambiaste de identidad M2M.
 - **Fila inexistente** → `created`.
 
+**⚠ La reactivación no versiona por PK lógica: choca.** El trigger de PK (abajo) corre solo en INSERT. La
+reactivación es un UPDATE que conserva el `logical_pk_value` que la fila ya tenía: si otra fila **activa**
+del form tiene esa PK, el UPDATE choca con `idx_form_responses_active_logical_pk` y sube **23505 (HTTP
+409)**. No pisa ni versiona: la fila del legado no entra. Si el mandato es paridad con el legado, hay que
+desactivar a propósito la fila activa existente (snapshot antes; es reversible) y reintentar. Antes de
+elegir cuál gana, mirá de dónde viene la otra: nativa (`submitted_offline=false`, la tipeó una persona) u
+otra carga (`_bulk_upload_source`). No es lo mismo pisar un dato humano que el resultado de otra
+herramienta. (Branch de reactivación de `submit_offline_form_response`, definición vigente en
+`20260917120000_form_responses_object_gate.sql`.)
+
 **⚠ Efecto lateral destructivo de la PK lógica sobre filas nativas.** `handle_form_response_pk()`
 (trigger `handle_pk_before_insert`, creado en `db/migrations/20260425000000_initial_schema.sql`; definición
 vigente en `20261014000000_forms_schedule_rules.sql`, que además toma un lock por PK si el form tiene
@@ -874,6 +884,42 @@ El notebook Bronze de `fabric-dynamo` lee **siempre `pg-dynamo-prod`**, sin impo
 que vive en `pg-dynamo-qa` es **estructuralmente invisible** para Fabric: para QA, `verify-parity.mjs` es
 el sustituto aceptado; para PROD, verificar además por el SQL Analytics Endpoint. (Estado vivo no
 verificable por código: confirmar que Bronze siga leyendo solo `pg-dynamo-prod`.)
+
+### 9.4 Un archivo manual del cliente contra lo ya cargado (Fase 1 / Fase 2)
+
+Un cliente ya migrado manda un archivo "para mejorar la data" (export crudo del legado hecho a mano, o un
+template de Carga Masiva llenado por alguien). **No asumas cuál fuente manda:** medilo en dos fases.
+
+**Fase 1 — el legado en vivo primero**, mientras haya acceso (aunque sea limitado): carga completa con
+paridad 100% contra el legado, sin filtrar por calidad de dato. El archivo manual no reemplaza esto: es un
+insumo aparte que se audita después. Cerrá esta fase (bloqueos resueltos o documentados) antes de tocarlo.
+
+**Fase 2 — auditar el archivo CONTRA lo que cargó la Fase 1.** "Tiene más filas" o "se ve más prolijo" no
+significa "es mejor".
+
+1. **Clave de match por overlap medido, nunca por nombre de columna:** `prikey` si es un export crudo, o un
+   campo calculado presente en las dos fuentes (p. ej. un consecutivo `{{cliente}}|{{sede}}|{{fecha}}-{{hora}}`)
+   si es un template sin `prikey`. Para decidir "¿este archivo es de qué form?", cruzá la clave contra el
+   bronze fresco de cada form candidato: el correcto pega ~100% y los demás solo en parte (por reuso de
+   `prikey` entre tablas del legado).
+2. **Comparar valor a valor en las filas que matchean**, no solo conteos ni % de llenado agregado. Por campo
+   del `fieldMapping`, clasificar: el legado vacío y el archivo lleno (mejora real); el archivo vacío y el
+   legado no (el archivo es peor ahí); los dos con valor distinto (conflicto a resolver). Un campo "60%
+   vacío" en el archivo **no** es un problema del archivo si el legado también lo tiene vacío para esas
+   mismas filas: es un hueco real del negocio.
+3. **Antes de pedirle al cliente que complete un campo "obligatorio"**, verificá si otro form lo consume
+   vía `dataSource: shared_resource` (un `labelField`/`valueField` sobre el recurso de este form). Si nada lo
+   referencia, el "obligatorio" es solo del form (pensado para la carga por UI): no bloquea el flujo entre
+   forms, aunque puede importar para reporting.
+4. **El resultado normal es mixto entre forms del mismo cliente:** en un maestro el archivo gana por goleada
+   (caso real: un campo clave 98% vacío en el legado, casi lleno en el archivo), en otro el legado ya iba
+   adelante (el archivo era un snapshot viejo), en otro mejora 1-2 campos. Medí cada form; no generalices.
+   Si el resultado es un maestro duplicado por las dos fuentes, aplica R7 del maestro de clientes.
+
+**Gotcha medido — leer un Excel "prolijo":** un template no repite la marca de fila en todas las filas de
+dato. Filtrar por un literal de la primera columna (p. ej. `"TUS DATOS ➜"`) contó solo las ~10 primeras
+filas de un archivo con más de 4.000. Contá filas con **cualquier celda no vacía en las columnas de dato**
+(o leé por clave de componente con `sheet_to_json` sin `header:1`), nunca por un texto de marca.
 
 ---
 
