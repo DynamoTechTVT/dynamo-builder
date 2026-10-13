@@ -1,6 +1,6 @@
 ---
 name: xlsform-translator
-description: Use when reading, inventorying or translating XLSForm spreadsheets (ODK, KoBo, Smap, KontrolID/KID; survey/choices/settings sheets with relevant, calculation, constraint, choice_filter, pulldata, search()) into DynamoForms schema drafts, for one form or a batch of hundreds. Covers sheet anatomy and dialect detection, the type-to-component catalog, XPath translation (conditionalDisplay, compiled flags, calculation, conditional, anchored regex, blockingRules, repeat_count), external references mapped to master forms plus shared_resources with a dependency graph and build order, nested groups and repeats, per-client policies, and the bundled deterministic script scripts/xlsform_translate.py (stdlib + openpyxl) that writes inventory, source graph, intermediate model, clean schema, trace, warnings and decisions; also the KID XForm XML path (extract-schema.mjs, xform-parser.mjs). Building the form is forms-builder; loading legacy data is forms-legacy-migration. For a zero-context agent.
+description: Use when reading, inventorying or translating XLSForm spreadsheets (ODK, KoBo, Smap, KontrolID/KID; relevant, calculation, constraint, choice_filter, pulldata, search()) into DynamoForms schema drafts (27 component types in PROD), for one form or a batch of hundreds. Covers dialect detection, the type-to-component catalog (barcode becomes text or qr read), XPath translation (conditionalDisplay, compiled flags, calculation, conditional, anchored regex, blockingRules, membershipRules, clearWhenHidden, repeat_count), what the server enforces versus the browser, external references mapped to master forms plus shared_resources with a build order, per-client policies, and the bundled script scripts/xlsform_translate.py (stdlib + openpyxl) that writes inventory, source graph, clean schema, trace, warnings and decisions; also the KID XForm XML path (extract-schema.mjs, xform-parser.mjs). Building the form is forms-builder; loading legacy data is forms-legacy-migration. For a zero-context agent.
 ---
 
 # xlsform-translator — leer, sistematizar y traducir XLSForms a DynamoForms
@@ -17,7 +17,7 @@ Tres skills, tres responsabilidades — no se pisan:
 | Tema | Skill dueña |
 |---|---|
 | Leer el XLSForm, clasificarlo, traducir tipos/expresiones/lookups a un borrador de schema; inventario y grafo de un lote; camino XForm XML de KID (`extract-schema.mjs`, `lib/xform-parser.mjs`) | **esta** (`xlsform-translator`) |
-| Qué se puede construir en DynamoForms y cómo (tools `forms_*`, los 27 tipos, PK, maestros, shared_resources, verificación) — el **destino** | `forms-builder` |
+| Qué se puede construir en DynamoForms y cómo (tools `forms_*`, los 27 tipos en PROD, PK, maestros, shared_resources, verificación) — el **destino** | `forms-builder` |
 | Mover **datos** históricos (registros, adjuntos, bajas) del legado a forms que ya existen | `forms-legacy-migration` |
 
 **Esta skill es de infraestructura compartida: cero datos de un cliente.** Todos los ejemplos
@@ -31,6 +31,14 @@ Lo que define si el form queda bien son las **referencias externas** (`pulldata`
 inventa**: el script nunca aproxima en silencio, y vos tampoco. Si un shape de destino no está
 confirmado en `forms-builder`, construí ese pedazo una vez en la UI y leelo con
 `forms_get_form` antes de generalizarlo.
+
+**Versión de referencia (2026-10-12).** Gateway PROD: `forms-mcp` 1.52.14 (también `analytics-mcp`
+0.73.0 y `auth-mcp` 1.11.0, que esta skill no usa). Código contra el que se verificó, `main` de cada
+repo: `forms-dynamo` `d3c83444`, `analytics-dynamo` `91c298f1`, `mcp-dynamo` `9abc28a`, `ops-dynamo`
+`6cde33e`, `auth-dynamo` `ef528e6`; el script es `xlsform_translate.py` 1.1.0. «PROD» en este
+documento = `main`. Lo que existe solo en la rama de la fase 1.2 de `forms-dynamo`
+(`feature/fase-1-2-integracion`) está rotulado **[SOLO fase 1.2 — NO disponible en PROD al
+2026-10-12]**: no lo uses para un form de producción.
 
 ---
 
@@ -60,7 +68,7 @@ Salidas (todas en `--out`):
 | `fuentes.json` | Grafo fuente externa → forms consumidores (columnas leídas, columnas llave, usos), aristas, **olas** de construcción, ciclos, fuentes no resueltas | Saber qué maestros crear primero |
 | `decisiones.json` | Decisiones agregadas por código para todo el lote (forms afectados, nº de nodos, preguntas de ejemplo) | Armar el `policy.json` del cliente en UNA sesión |
 | `<slug>.model.json` | Modelo intermedio fiel al origen (§7) | Auditar qué se leyó |
-| `<slug>.schema.json` | **Borrador de `FormSchema` limpio** `{components, groups, layout?, blockingRules?}` — sin claves de traza | Lo que se manda a `forms_create_form` (después de resolver pendientes) |
+| `<slug>.schema.json` | **Borrador de `FormSchema` limpio** `{components, groups, layout?, blockingRules?}` — sin claves de traza. El `FormSchema` real admite además `partitionRules` y `membershipRules` (validadas en el servidor); el script no las emite y su autovalidación (§10) las marca como clave fuera del contrato, así que se agregan a mano **después** de la última corrida con `--strict` | Lo que se manda a `forms_create_form` (después de resolver pendientes) |
 | `<slug>.trace.json` | `compId`/`groupId` → `{row, path, name, xlsType, origin}` (origin: `nodo`, `flag`, `lookup`, `lookup-fusion`, `or_other`, `datetime-hora`, `cascade-split`, `conteo`, `hoy`, `calc-intermedio`) | Volver de un componente a su fila del XLS |
 | `<slug>.warnings.json` | `{warnings: [{code, severity, row, path, message, raw}], validationErrors: [...]}` | Revisión |
 | `<slug>.decisions.md` | Resumen humano: título sugerido, dialecto, nivel, decisiones, placeholders `<pendiente:…>`, avisos blocker/review | Lo que lee el dueño del form |
@@ -78,44 +86,78 @@ todo CI de lote) corré con `--strict`.**
 
 `slug` = `slug(settings.form_id || settings.form_title || nombre de archivo)`; colisiones → `-2`, `-3`.
 
+**Lo que el script no emite** (se decide con el dueño y se agrega a mano después de la última
+corrida con `--strict`):
+
+| Pieza | Dónde se decide |
+|---|---|
+| `qr` en modo `read` para un `barcode` | §3.1.1 |
+| `clearWhenHidden` en campos con `relevant` | §4.3 |
+| `dynamicContent.emptyPlaceholderBehavior: "empty"` en un `concat` | §4.4 |
+| `membershipRules` | §4.5 |
+| PK `reject_unless_edit` y cascadas guarda (`on_match: "reject"`) | §4.5 |
+| plantillas de tarea con `enforce_inheritance` | §5.6 |
+
 ### 0.2 Tools MCP que entran en juego (todas de `forms-builder`, no de esta skill)
 
-Cargalas antes de la primera llamada (si no, `InputValidationError`):
-`ToolSearch({query: "forms_", max_results: 40})`. Chequeo de identidad antes de escribir:
-`dynamo_session_status({})` (no resuelve el `project_id`: pedilo).
+El gateway PROD expone 72 tools `forms_*` (`forms-mcp` 1.52.14; un cliente con el listado cacheado
+puede ver 71). El playbook usa 12 de ellas, más `dynamo_session_status`. Cargalas antes de la primera
+llamada (si no, `InputValidationError`): `ToolSearch({query: "forms_", max_results: 80})`. Chequeo de
+identidad antes de escribir: `dynamo_session_status({})` (no resuelve el `project_id`: pedilo).
 
 | Paso | Tool |
 |---|---|
 | Buscar si un maestro ya existe | `forms_list_shared_resources({project_id})` |
 | Crear el form desde el borrador | `forms_create_form({project_id, title, schema})` |
 | Releer lo creado | `forms_get_form({form_id})` |
+| Corregir el schema (avisos de `conditional_config_warnings`, agregar `membershipRules` o `clearWhenHidden`) | `forms_update_form` — reemplaza el schema **completo**: mandá el `schema` entero, no un parche |
 | PK del maestro y modos | `forms_set_form_pk`, `forms_set_form_mode` (kit R10 de `forms-builder`) |
-| Crear el shared_resource del maestro | `forms_create_shared_resource({project_id, source_form_id, name, selected_columns})` → devuelve `column_mapping` |
+| Crear el shared_resource del maestro | `forms_create_shared_resource({project_id, source_form_id, name, selected_columns})` → devuelve `column_mapping`. Opcional `read_role_ids`: con roles lectores el select del consumidor queda vacío para quien no tenga el rol y para anónimos de un form público; no lo pongas en un maestro que consume un form público |
 | Comprobar que las llaves existen en el maestro | `forms_check_shared_resource_values` |
-| Envío de prueba | `forms_submit_private_response` (con `skip_notifications: true` si vas a hacer varios — **solo global-admin**: sin ese rol la RPC devuelve `NO_PERMISSION`; si no lo tenés, cargá el maestro por carga masiva en la UI) |
+| Envío de prueba | `forms_submit_private_response` (con `skip_notifications: true` si vas a hacer varios — **solo global-admin**: sin ese rol la RPC devuelve `NO_PERMISSION`; si no lo tenés, cargá el maestro por carga masiva en la UI). `skip_notifications: true` además suprime las **tareas** de las plantillas activas y el ledger de consentimiento (si el form tiene consentimiento, exige `client_attestation` vigente) |
 | Ver lo guardado | `forms_list_form_responses` |
+| Guarda contra otro form (§4.5) | `forms_set_cascade_rule`, `forms_preview_cascade` |
 
 ### 0.3 Gaps conocidos (no hay workaround mágico)
 
-- **El MCP no valida la estructura del schema.** `forms_create_form`/`forms_update_form`
-  reciben `schema` como objeto libre y solo validan los derivados (`age`/`calculation`),
-  `clearWhenHidden` y `systemManaged` (fast-fail del MCP + trigger SQL
-  `a_forms_validate_schema_write`). Un `type` inventado,
-  un operador del vocabulario equivocado o claves de traza (`sourceRef`, `kidField`) **se
-  guardan en silencio** y rompen el render. Por eso el script se autovalida (§10) y separa la
-  traza en `trace.json`.
+- **El MCP valida solo partes del schema.** `forms_create_form`/`forms_update_form` reciben `schema`
+  como objeto libre y hacen fast-fail en: derivados `age`/`calculation` (`DERIVED_CONFIG_INVALID`),
+  `textConfig.pattern` que no compila (`TEXT_PATTERN_INVALID`), `clearWhenHidden`, `systemManaged`,
+  `partitionRules` y `membershipRules`. Los `conditional` **no** se rechazan: el form se guarda y la
+  respuesta trae `conditional_config_warnings: [{component_id, rule, message}]` (operador
+  desconocido, `compareValue` no string, `decimalPlaces` fuera de 0–20, `fieldId` inexistente…); con
+  el interruptor `conditional_components_enforcement` encendido el servidor los rechaza con 22023.
+  El trigger SQL `a_forms_validate_schema_write` cubre `clearWhenHidden`, tipo de la PK,
+  `systemManaged`, `partitionRules`/`membershipRules` y, con interruptor, derivados y `conditional`.
+  Un `type` inventado o claves de traza (`sourceRef`, `kidField`) **se siguen guardando en silencio**
+  y rompen el render. Por eso el script se autovalida (§10) y separa la traza en `trace.json`.
 - **No hay CSV adjuntos** en DynamoForms: toda fuente de `pulldata`/`search()` es un **form
   maestro + su shared_resource** (§5).
 - **No existe default estático** para campos de captura (solo `defaultToNow` en date/time y
   `systemManaged.default`, que exige PK y bloquea la edición).
 - **No hay grupos anidados** ni **repeats anidados** (§6).
 - **No hay `maxValue`** en `number` (sí `minValue`); no hay `gte`/`lte` en `conditionalDisplay`.
-- **`blockingRules` y `required` se validan solo en el navegador**: un envío por
-  `forms_submit_*` no los respeta. **`textConfig.pattern` no bloquea en ningún lado**: es un
-  aviso visual bajo el campo. (`maxLength` de text/textarea/number y `minValue`
-  de number **sí** tienen enforcement server-side, trigger `trg_validate_form_response_field_limits`.)
-- **El servidor no resuelve `dynamicContent`** de un `info_text` (lookups): un envío por MCP/API
-  debe mandar ese valor ya resuelto si un derivado lo lee.
+- **`blockingRules` y `required` se validan solo en el navegador** (`required` también en la carga
+  masiva): un envío por `forms_submit_*` no los respeta. **`textConfig.pattern` no lo bloquea el
+  navegador** (pinta un aviso bajo el campo); el servidor tiene la regla P0015
+  `FIELD_PATTERN_VIOLATED` (trigger y carga masiva) detrás del interruptor `pattern_enforcement`, que
+  nace **apagado**: su estado en PROD no está verificado, asumí que no bloquea. Ídem opciones
+  estáticas de `select/radio/checkbox` (P0014 `FIELD_OPTION_INVALID`, interruptor
+  `option_enforcement`; no valida componentes con `dataSource`) y tipo numérico (P0010,
+  `number_type_enforcement`). (`maxLength` de text/textarea/number y `minValue` de number **sí** se
+  exigen siempre en el servidor, trigger `trg_validate_form_response_field_limits`.)
+- **Otras cosas que solo hace el navegador:** quitar del envío los campos ocultos por
+  `conditionalDisplay` (el servidor solo lo hace con `clearWhenHidden`, §4.3) y calcular el `number` en
+  modo `count` (§4.4). Un envío por MCP/API/carga masiva no las hereda.
+- **El servidor resuelve `dynamicContent` de un `info_text` solo en un caso acotado:** la clave llega
+  **ausente**, el `info_text` alimenta un derivado o es la PK, y el interruptor
+  `info_text_dynamic_server_recompute` (nace apagado; con allowlist por form, vacía = todos) está
+  encendido. Nunca pisa un valor presente y no soporta `operation:"label"` ni `isImage`. Mientras no
+  confirmes el interruptor en PROD, un envío por MCP/API debe mandar ese valor ya resuelto si un
+  derivado lo lee.
+- **No hay lector de códigos de barras 1D** en PROD: el único lector es el `qr` en modo `read` (solo
+  QR). Un `barcode` de XLSForm baja a `text` o a `qr` (§3.1.1). El tipo `barcode` nativo es
+  **[SOLO fase 1.2 — NO disponible en PROD al 2026-10-12]** (§3.1.2).
 - El script **no lee XForm XML** (el camino de KID sin XLS es `extract-schema.mjs`, §11).
 - **KoBo** (`begin_kobomatrix`, `begin_score`, `begin_rank`) y **Survey123** (`esri:*`): se
   detectan y se avisan, no se traducen. No hay un XLS KoBo real verificado todavía.
@@ -218,10 +260,10 @@ Verificado contra un XLS Smap/KID real de un cliente: detecta `smap` con ~29 evi
 
 ## 3. Catálogo de tipos → componente
 
-Destino: lista cerrada de 27 tipos (`forms-dynamo` `src/types/formComponentTypes.ts`). Todo
-componente lleva `id, type, label, required` y puede llevar `hidden, groupId,
-conditionalDisplay, helpText`. Convención de ids que usa el script (y que conviene respetar a
-mano): `comp-<name>` en minúsculas, `group-<name>`.
+Destino: lista cerrada de **27 tipos en PROD** (`forms-dynamo` `src/types/formComponentTypes.ts`;
+`barcode` no es uno de ellos, §3.1.1). Todo componente lleva `id, type, label, required` y puede
+llevar `hidden, groupId, conditionalDisplay, helpText`. Convención de ids que usa el script (y que
+conviene respetar a mano): `comp-<name>` en minúsculas, `group-<name>`.
 
 ### 3.1 Tabla
 
@@ -241,13 +283,13 @@ mano): `comp-<name>` en minúsculas, `group-<name>`.
 | `select_one_from_file f.csv` (`parameters value=… label=…`) | `select`/`checkbox` con `dataSource` | §5 |
 | `select_one_external L` | `select` con `dataSource` (maestro desde `external_choices`) | §5 |
 | `rank L` | — | `blocker`: alternativa N `select` "Posición 1..N" a mano |
-| `geopoint` | `location` | |
-| `geotrace`, `geoshape` | — | `blocker`: alternativa `location` + `file_single` (KML/GeoJSON) |
+| `geopoint` | `location` | sin configuración en el schema del builder: el umbral de precisión es 100 m por defecto y no hay geocerca; `body::accuracyThreshold` se pierde. El renderer lee un `options` de ubicación que el editor del builder no ofrece y el MCP no valida: no lo uses. `georeference` (geocerca contra un maestro) es **[SOLO fase 1.2 — NO disponible en PROD al 2026-10-12]**; lo que `forms-builder` §3.13.2 documenta sobre eso no está en `main` |
+| `geotrace`, `geoshape`, `geocompound` (Smap) | — | `blocker`: alternativa `location` + `file_single` (KML/GeoJSON) |
 | `image` | `image_single` (`maxImages:1`); `appearance new/new-front/selfie` → `cameraOnly:true` | `annotate`/`draw` → se pierde el dibujo (`review`) |
 | `image` + `appearance signature` | `signature` | |
 | `file` | `file_single` (`maxFiles:1`) | si agregás `acceptedFileTypes`, son **extensiones con punto** (`[".pdf"]`), no MIME |
 | `audio`, `video`, `background-audio` | — | los contenedores de adjuntos no aceptan audio/video (`blocker` si es obligatorio) |
-| `barcode` | `barcode` o `qr` nativo según el papel del código (hoy el script aún emite `text`; reemplazo a mano) | `D_BARCODE`: `read` si hay maestro, `generate`+`capture` si el form es el maestro, `text` si es solo evidencia — §3.1.1 |
+| `barcode` | `text` (default). `qr` modo `read` solo si lo que se escanea es un **QR** cuyo texto exacto existe en una columna de un maestro | `D_BARCODE` (`text` · `qr_read`), §3.1.1. En PROD no existe un tipo `barcode`: un código de barras 1D no se puede escanear. El `barcode` nativo es **[SOLO fase 1.2 — NO disponible en PROD al 2026-10-12]**, §3.1.2 |
 | `note` | `info_text` con `content`; con `${x}` → `dynamicContent` (`form_component`, `operation:"value"`) | lookups: §5.4 |
 | `acknowledge` / `trigger` | `checkbox` de una opción `{label:"Confirmo", value:"OK"}` | `D_ACK` (`link_required` a mano si el "acepto" es abrir un enlace) |
 | `calculate` | según la expresión (§4.4) o se descarta si nadie lo usa | |
@@ -259,19 +301,70 @@ mano): `comp-<name>` en minúsculas, `group-<name>`.
 | `child_form`, `parent_form` (Smap) | — | flujo entre forms → plantilla de tarea (`forms-builder`, plantillas de tarea); fuerza nivel D |
 | KoBo `begin_kobomatrix`/`begin_score`/`begin_rank` | — | `blocker`; matriz = un grupo con un componente por columna, a mano |
 
-### 3.1.1 `barcode` → `D_BARCODE` (componente nativo `barcode`/`qr`, no `text`)
+### 3.1.1 `barcode` → `D_BARCODE` (`text` o `qr` en modo `read`)
 
-DynamoForms (fase 1.2) tiene el tipo **`barcode`** y el `qr` ahora lee y captura códigos de terceros.
-Un `barcode` de XLSForm ya no se degrada a `text`: se traduce al componente nativo, y **qué
-configuración lleva depende de qué papel juega ese código**. La decisión es del dueño del formulario
-(`D_BARCODE`); el agente la propone con esta tabla y verifica la respuesta contra el formulario fuente.
-La config y los códigos de error están en `forms-builder` §3.13.1 (acá no se repiten).
+En producción DynamoForms **no tiene** tipo `barcode` ni lectura de códigos de barras 1D: la lista
+cerrada sigue siendo de 27 tipos (`src/types/formComponentTypes.ts`) y el único lector es el `qr` en
+modo `read`, que decodifica **solo QR** (librería `jsqr`) y hace match **exacto de texto** contra la
+columna `matchField` de un maestro. En ODK/KoBo/Smap, en cambio, `barcode` lee QR **y** códigos de
+barras 1D (Code 128, Code 39, EAN-13/8, UPC-A, ITF). Un `type: "barcode"` se guarda en silencio (el
+MCP no valida tipos) y el formulario muestra «Tipo de componente no soportado: barcode».
 
-> **Estado del script:** `xlsform_translate.py` todavía emite `text` para `barcode` y registra
-> `D_BARCODE` + el aviso `W_TYPE_DOWNGRADED`. El script NO elige entre las opciones de abajo: tomá la
-> decisión y reemplazá el componente del borrador **a mano** (el borrador sigue siendo válido mientras
-> tanto, solo pierde el escaneo). Mientras no se actualice, `D_BARCODE` no existe como clave de
-> `policy.json` con estos valores.
+El papel que juega el código lo decide el dueño del formulario (`D_BARCODE`); el agente lo propone con
+esta tabla y verifica la respuesta contra el formulario fuente:
+
+| Papel del código en el XLSForm | Se traduce a |
+|---|---|
+| Se escanea un **QR** para identificar un elemento de una lista (la respuesta alimenta un `pulldata`/`search()`/`select_*_from_file`/`choice_filter`, o la hoja de la lista existe) | `qr` con `qrConfig {mode:"read", resourceId, matchField, idField}` contra el maestro (§5.2). Se guarda el texto escaneado; el id heredado va en `<id>__match_id` (filtrá otros recursos por esa clave, no por el escaneo). Un escaneo sin match **no se guarda**: el campo nunca registra un código que no esté en el maestro. Offline exige el maestro precacheado. El match obligatorio (`required`) lo valida solo el navegador |
+| Se escanea un **código de barras 1D** (Code 128, EAN, UPC, ITF) | `text` (se digita o se pega). Si tiene que existir en un maestro: `select` con `dataSource` sobre el maestro, o `text` + `membershipRules` (§4.5) |
+| El formulario **es** la lista (alta de activos con el código ya impreso, que otros formularios buscan después) | `text` con el código como PK del maestro (`forms_set_form_pk`; `pk_conflict_mode: "reject_unless_edit"` si no se puede repetir → P0007). `qr` en modo `generate` **no** sirve: inventa su propio token `<namespace>:<uuid>` |
+| Solo evidencia (nadie lo cruza ni exige unicidad, p. ej. un serial anotado) | `text`, y se registra como decisión abierta para el dueño |
+
+**Reglas al traducir:**
+1. **El maestro se construye antes que el formulario que lo lee.** Entra al grafo de dependencias
+   (§5.5) como cualquier otra fuente: sin maestro creado no hay `resourceId` y el campo no matchea.
+2. **`required` se traduce igual**, pero en modo `read` exige un match, no solo un escaneo.
+3. **Los avisos del traductor** (`W_TYPE_DOWNGRADED`, severidad `review`) se resuelven cuando el dueño
+   contestó la tabla; si no contestó, el campo queda como `text` y el aviso sigue abierto.
+
+**Estado del script:** `xlsform_translate.py` emite `text` + `D_BARCODE` + `W_TYPE_DOWNGRADED`
+(`review`); `qr_read` se aplica a mano con el dueño y necesita el maestro creado antes (§5.5). El
+borrador sigue siendo válido mientras tanto, solo pierde el escaneo. El valor `qr_read` de la política
+`barcode` está en el catálogo de decisiones, pero el script no lo aplica.
+
+Ejemplo (forma de `qrConfig` que usa el renderer; nombres sintéticos):
+```json
+{
+  "id": "comp-puesto", "type": "qr", "label": "Código QR del puesto", "required": true,
+  "qrConfig": {
+    "mode": "read",
+    "resourceId": "<uuid-del-shared_resource-puestos>",
+    "matchField": "qr_value", "idField": "puesto_id"
+  }
+}
+```
+Los códigos `P0011`–`P0013` están reservados en `forms-dynamo` y hoy no los emite nada. Cuando la
+fase 1.2 llegue a `main` esta sección se reescribe; §3.1.2 documenta lo que trae.
+
+### 3.1.2 [SOLO fase 1.2 — NO disponible en PROD al 2026-10-12] `barcode` nativo, `masterSource` y `uniqueCode`
+
+> **No uses esta sección para un form de producción.** Describe lo que vive en la rama
+> `feature/fase-1-2-integracion` de `forms-dynamo` (tipo `barcode`, `qrConfig`/`barcodeConfig`
+> ampliados, lectura revalidada en el servidor, códigos `P0011`–`P0013`), que **no está en `main`**:
+> en PROD un `type: "barcode"` se guarda en silencio y el formulario muestra «Tipo de componente no
+> soportado». Hasta que llegue a `main`, traducí según §3.1.1.
+
+La rama de la fase 1.2 agrega el tipo **`barcode`** y hace que el `qr` lea y capture códigos de
+terceros. Con ella, un `barcode` de XLSForm ya no se degradaría a `text`: se traduciría al componente
+nativo, y **qué configuración lleva depende de qué papel juega ese código**. La decisión es del dueño
+del formulario (`D_BARCODE`); el agente la propone con esta tabla y verifica la respuesta contra el
+formulario fuente. La config completa y los códigos de error están en `forms-builder` §3.13.1.
+
+> **Estado del script:** `xlsform_translate.py` emite `text` para `barcode` y registra `D_BARCODE` + el
+> aviso `W_TYPE_DOWNGRADED`. El script NO elige entre las opciones de abajo: cuando la fase 1.2 esté en
+> `main`, tomá la decisión y reemplazá el componente del borrador **a mano** (el borrador sigue siendo
+> válido mientras tanto, solo pierde el escaneo). Mientras no se actualice, la política `barcode` de
+> `policy.json` solo admite `text` y `qr_read`, no los valores de esta sección.
 
 **Paso 1 — ¿qué simbología escanea la pregunta?** En ODK/KoBo/Smap, `barcode` lee QR **y** códigos
 de barras 1D. En DynamoForms son dos tipos. Preguntá (o mirá un ejemplo real): si lo que se escanea
@@ -300,8 +393,8 @@ Si el XLSForm no lo dice, `formats` se deja ausente (acepta los 6 formatos).
 5. **Avisos del traductor** (`W_TYPE_DOWNGRADED`, severidad `review`) se resuelven cuando el dueño
    contestó el paso 2; si no contestó, el campo queda como `text` y el aviso sigue abierto.
 
-**Ejemplo verificado** (lectura de un equipo por código de barras, contra el maestro `equipos`;
-`validateScanConfig` no devuelve errores ni avisos):
+**Ejemplo** (verificado contra la rama de la fase 1.2, no contra PROD: lectura de un equipo por
+código de barras, contra el maestro `equipos`; `validateScanConfig` no devuelve errores ni avisos):
 ```json
 {
   "id": "comp-codigo-equipo", "type": "barcode", "label": "Código del equipo", "required": true,
@@ -337,8 +430,9 @@ No existe "solo lectura" genérico para un campo de captura.
 - En un campo con `calculation`: el campo es derivado (§4.4).
 - En un campo de captura **sin** cálculo ni default: casi siempre es un **error del XLS** →
   decisión `D_READONLY_CAPTURE` (`ignore` = se deja editable, `hidden` = se oculta). Si de
-  verdad no debe editarse: heredado de una plantilla de tarea (`isEditable:false`) o
-  `systemManaged` (`forms-builder`, lógica condicional).
+  verdad no debe editarse: heredado de una plantilla de tarea (`isEditable:false`; con
+  `enforce_inheritance` si tiene que valer en el servidor, §5.6) o `systemManaged`
+  (`forms-builder`, lógica condicional).
 
 ### 3.4 Opciones (`choices`)
 
@@ -413,6 +507,16 @@ operando oculto por `conditionalDisplay` como 0.
 `relevant` de un grupo → `FormGroup.conditionalDisplay`. Si el `relevant` no tiene equivalente,
 el elemento **queda siempre visible** y el aviso lo dice (`blocker`): nunca se descarta el campo.
 
+**Valor de un campo no relevante.** ODK no guarda el valor de una pregunta no relevante. El
+navegador de Dynamo hace algo parecido al enviar: quita de `response_data` los campos ocultos por
+`conditionalDisplay`, salvo la PK, los `info_text` (tienen su propia regla, §5.4) y **los que están
+dentro de un repetidor** (esos viajan con su valor); un `hidden: true` explícito no cuenta como
+oculto. Un envío por MCP/API/M2M **no quita nada**. Para que la limpieza valga para todos los
+escritores, agregá `clearWhenHidden: true` al campo: el servidor quita la clave y lo audita. Solo
+vale sobre un campo de captura con `conditionalDisplay` **propio** (el del grupo no alcanza), que no
+sea `info_text` ni derivado, que no sea la PK y que no esté dentro de un repetidor. El script no lo
+emite: decidilo con el dueño, sobre todo si después se cargan datos por API.
+
 #### 4.3.1 Flags compilados
 
 Una fórmula booleana no plana sobre átomos expresables se compila a `conditional` ocultos
@@ -449,11 +553,13 @@ se guarda); las cadenas de >1 nivel avisan `W_DERIVED_CHAIN` → **probar con un
 | `int((today() - ${nac}) div 365.25)` y variantes (`365`, `365.2425`, `floor`, `round(…,0)`) | `age {birthDateFieldId, referenceDate:{source:"submission"}}` |
 | `if(c, x, y)` (anidable en el `else`) | `conditional`: una rama por `if`; `c` átomo (o flag), `x`/`y` literal o `${campo}` (`value.type:"field"`); `outputType` number si todo es numérico |
 | `coalesce(${a}, ${b})` | `conditional`: rama `a not-empty → field a`, default `field b` |
-| `concat(...)`, `join(sep, ...)` | `info_text` oculto con `template` y fuentes `form_component` (aviso: oculto solo persiste si alimenta un derivado, es PK o columna de maestro — R5/R14 de `forms-builder`) |
+| `concat(...)`, `join(sep, ...)` | `info_text` oculto con `template` y fuentes `form_component` (aviso: oculto solo persiste si alimenta un derivado, es PK o columna de maestro — R5/R14 de `forms-builder`). Poné `dynamicContent.emptyPlaceholderBehavior: "empty"`: por defecto un placeholder sin dato se escribe «Sin datos», mientras que en ODK un operando vacío aporta cadena vacía y el resto se concatena igual (`concat('a', '-', '')` da `a-`). Si el `concat` es la llave (`settings.key` de Smap → PK compuesta), «Sin datos» ensucia la PK. La clave rige para fuentes `form_component`, como las del `concat` (un lookup a `shared_resource` sin dato da siempre «Sin datos»). El script no la emite |
 | `jr:choice-name(${x}, '${x}')` | `info_text` con `dynamicContent` `{sourceType:"form_component", componentId, operation:"label"}` |
-| `count-selected(${x})` | `number` `numberConfig {mode:"count", countSourceComponentId}` |
-| `sum(${campo_del_repeat})` | `calculation add` con el operando dentro del repetidor (Dynamo **suma las instancias**) |
-| literal constante | `conditional` sin ramas con `defaultValue` estático (`review`: verificá que el servidor acepte `branches: []`) |
+| `count-selected(${x})` | `number` `numberConfig {mode:"count", countSourceComponentId}` — **lo calcula solo el navegador**: no es derivado, el servidor no lo recalcula y un envío por MCP/API/carga guarda lo que mandes. Si un derivado o una regla depende del conteo, dejalo anotado como `review` |
+| `calculate` **dentro** de un `repeat` (por instancia: `${cant} * ${precio}` del mismo repeat) | `calculation`/`conditional`/`age` con el `groupId` del repetidor: el servidor guarda un **array** (un valor por instancia) y lee los operandos del mismo repetidor por índice |
+| `sum(${campo_del_repeat})` fuera del repeat | `calculation add` con el operando dentro del repetidor. Un operando de repetidor leído desde fuera **siempre se suma** (en `add`, `subtract`, `multiply` y `divide`; en `datediff`/`timediff` se toma la instancia `[0]`) y se saltan las instancias ocultas. Es la única agregación: `max`, `min` o promedio sobre un repeat no tienen equivalente (`blocker`) |
+| `count(${rep})` (número de instancias) | no hay operación de conteo. Si el repeat es `dynamic`, usá su controlador (`repeaterCountFieldId`). Un `number` `mode:"count"` sobre un campo del repetidor cuenta el largo del array, pero solo en el navegador. Alternativa server-side **no verificada**: un `calculation add` oculto dentro del repetidor con operando estático `1`, más un `calculation add` fuera que lo suma (es una cadena de 2 niveles: probalo con un envío real, §14) |
+| literal constante | `conditional` sin ramas con `defaultValue` estático (`review`; `branches: []` es válido: la validación lo acepta y el motor devuelve `defaultValue`) |
 | `pulldata(...)` | §5.4 |
 | `mod`, `pow`, `sqrt`, `abs`, trig, `substr`, `translate`, `string-length` como valor, `format-date`, `random`, `uuid`, `indexed-repeat`, `position` | **sin equivalente** (`blocker`) |
 | calculate que nadie referencia | se descarta (`W_UNUSED_CALCULATE` info) |
@@ -467,18 +573,36 @@ Primero se extrae lo que tiene validación nativa; el resto se vuelve una `block
 
 | Patrón | Dynamo |
 |---|---|
-| `regex(., 'p')` en `text` | `textConfig {presetId:"custom", pattern:"^(?:p)$", validationMessage}` — la **anclamos nosotros** (Dynamo hace `new RegExp(p).test(v)` sin anclar). **El pattern solo pinta un aviso bajo el campo: NO bloquea el envío** (ni en navegador, ni MCP, ni carga masiva) → aviso `W_PATTERN_NOT_ENFORCED` (`review`); si la validación es obligatoria es una **decisión con el dueño** (no hay operador regex en `blockingRules`). Una regex que no compila rompe el render: el script la compila y no la emite (`W_REGEX_DIALECT` blocker); avisa sintaxis no-JS (`(?i)`, `\p{…}`, lookbehind). En `textarea` no hay `textConfig` (el renderer lo ignora): queda sin traducir |
+| `regex(., 'p')` en `text` | `textConfig {presetId:"custom", pattern:"^(?:p)$", validationMessage}` — la **anclamos nosotros** (Dynamo hace `new RegExp(p).test(v)` sin anclar). **El pattern solo pinta un aviso bajo el campo: el navegador NO bloquea el envío**; el servidor tiene la regla P0015 detrás del interruptor `pattern_enforcement`, que nace apagado (§0.3) → aviso `W_PATTERN_NOT_ENFORCED` (`review`); si la validación es obligatoria es una **decisión con el dueño** (no hay operador regex en `blockingRules`). Con `pattern_enforcement` encendido el servidor evalúa el mismo patrón con `~` de Postgres (sin anclar, igual que el navegador) y lo da por cumplido si tiene `\b`, `\B`, `\k` o si Postgres no lo compila (grupos con nombre, `\p{…}`): evitá esas construcciones si la validación tiene que valer en el servidor. Una regex que no compila la rechaza el MCP (`TEXT_PATTERN_INVALID`); si llega por otra vía, el campo queda sin validar con un aviso de configuración. El script la compila y no la emite (`W_REGEX_DIALECT` blocker); avisa sintaxis no-JS (`(?i)`, `\p{…}`, lookbehind). En `textarea` no hay `textConfig` (el renderer lo ignora): queda sin traducir |
 | `string-length(.) <= n` / `< n` | `maxLength: n` / `n-1` |
-| `string-length(.) = n` / `>= n` (solo `text`) | `pattern "^.{n}$"` / `"^.{n,}$"` (mismo límite: avisa, no bloquea → `W_PATTERN_NOT_ENFORCED`) |
+| `string-length(.) = n` / `>= n` (solo `text`) | `pattern "^.{n}$"` / `"^.{n,}$"` (mismo límite que el pattern de arriba: el navegador avisa y no bloquea → `W_PATTERN_NOT_ENFORCED`) |
 | `. >= n` (number) | `minValue: n` (`. > n` entero → `n+1`) |
 | `. <= n` | blockingRule `[x greater-than n]` (no existe `maxValue`) |
 | `. >= a and . <= b` | `minValue a` + blockingRule `[x greater-than b]` |
 | `not(selected(., 'a') and selected(., 'b'))` | blockingRule `[x equals a, x equals b]` AND |
 | `. != 'v'` | blockingRule `[x equals v]` |
 | `. >= ${y}` (campo contra campo) | **sin equivalente** (`blocker`; a mano: `calculation subtract/datediff` + regla sobre su resultado) |
+| `pulldata('src','k','k', .) != ''`, `count(instance('src')/root/item[k = current()/.]) > 0` (el valor tiene que existir en la lista) | **`membershipRules`** (raíz del schema; el servidor la valida en todo envío humano, MCP/API incluido): `{id, label: <constraint_message>, when?, resource_id: <maestro>, tuple: [{column: <columna del column_mapping del maestro>, field_id: "comp-x"}], filters?}`. Es fail-closed: si un campo de la tupla está vacío, el envío se rechaza (22023). Si el campo es opcional, poné `when` con `not-empty`. Solo admite campos planos (fuera de un repetidor) de tipo `text textarea number currency date time email phone select radio qr calculation conditional auto_id user role age`. No corre en cascadas ni en reglas programadas. Se agrega a mano después del script (§10) |
+| `choice_filter` cuya combinación padre-hijo tiene que ser válida también en el servidor | `membershipRules` con la tupla `[{column:<col de filtro>, field_id: padre}, {column:<col de valor>, field_id: hijo}]` sobre el maestro de la cascada (P0014 no valida componentes con `dataSource`) |
+| La llave del registro no puede repetirse (`pulldata('linked_self', …, .) = ''`) | PK con `pk_conflict_mode: "reject_unless_edit"` (`forms_set_form_pk`; P0007 `PK_CONFLICT`, `pk_conflict_message` = `constraint_message`) |
+| La llave no puede estar ya registrada en otro form | regla de cascada guarda: `forms_set_cascade_rule` con `on_match: "reject"`, `when: {"always": true}` (o una condición real: un `when` vacío da 22023), `link: {target_field_id, source: "logical_pk"}` apuntando a la llave y, si hace falta, `target_filter`. Si encuentra al menos una fila, rechaza el guardado del origen con 22023. Creala con `enabled: false` y probala con `forms_preview_cascade` antes de habilitarla |
 
 Toda `blockingRule` lleva aviso `W_CONSTRAINT_CLIENT_ONLY`: valida solo en el navegador y un
-controlador oculto no bloquea.
+controlador oculto no bloquea. Si la regla tiene que valer también en el servidor, las tres últimas
+filas de arriba (`membershipRules`, PK `reject_unless_edit`, cascada guarda) son el equivalente.
+
+Ejemplo de `membershipRules` (estructura que acepta `validateMembershipRules` de `forms-dynamo`;
+nombres sintéticos): el municipio digitado tiene que existir en el maestro `municipios`, y solo se
+exige cuando el campo trae valor.
+```json
+"membershipRules": [{
+  "id": "municipio-existe",
+  "label": "El municipio no está en la lista",
+  "when": {"conditions": [{"controlledBy": "comp-municipio", "showWhen": "not-empty"}], "conditionsLogic": "AND"},
+  "resource_id": "<uuid-del-shared_resource-municipios>",
+  "tuple": [{"column": "municipio", "field_id": "comp-municipio"}]
+}]
+```
 
 ### 4.6 `required`, `default`, `choice_filter`, `repeat_count`
 
@@ -568,10 +692,11 @@ del mismo grupo y con la misma visibilidad se colapsan en **un** `info_text` vis
 - **¿Se guarda el valor?** (`D_PERSIST_LOOKUP`): `display` (default) = `info_text` visible, que se
   persiste con su texto resuelto; `hidden` = solo se muestra si alimenta un derivado.
 - Agregados `count/list/min/max` → `operation` homónima; `sum/mean` → sin equivalente.
-- `dependsOn` de un `info_text` admite `select radio checkbox user text date number qr barcode`; otra
+- `dependsOn` de un `info_text` admite `select radio checkbox user text date number qr`; otra
   llave → aviso `W_CONTROLLER_NOT_ELIGIBLE`.
-- Por MCP/API el servidor **no resuelve** este `dynamicContent`: un envío programático debe
-  mandar el valor ya resuelto si un derivado lo lee.
+- Por MCP/API el servidor solo resuelve este `dynamicContent` con el interruptor
+  `info_text_dynamic_server_recompute` encendido y la clave ausente (§0.3); si no, mandá el valor ya
+  resuelto si un derivado lo lee.
 
 ### 5.5 Grafo y orden de construcción (lote)
 
@@ -589,9 +714,18 @@ Ejemplo verificado (fixture de 3 forms): `waves = [{wave:0, forms:["s10-20"], ma
 
 - Datos que pasan de A a B en un **flujo** (la respuesta de A abre una tarea en B precargada) →
   plantilla de tarea con `inheritance_mapping` (`forms-builder`, plantillas de tarea).
+- `child_form`/`parent_form` (Smap) → plantilla de tarea. Si hay campos heredados que no deben
+  editarse: plantilla con `isEditable:false` **y** `enforce_inheritance: true` (el servidor impone el
+  valor heredado al enviar; el form destino pasa a "solo por tarea"). Sin ese flag, `isEditable:false`
+  solo lo respeta el navegador.
 - **Modificar** registros de otro form → cascada (`forms_set_cascade_rule`).
+- **Validar contra otro form** (que una llave exista o que no exista) no es un lookup de lectura: se
+  resuelve con `membershipRules`, PK `reject_unless_edit` o cascada `on_match:"reject"` (§4.5).
 - Editar un registro buscándolo por llave → PK + prefill (R10).
-- `child_form`/`parent_form` (Smap) → plantilla de tarea.
+- **Respuestas que nacen solas por fecha** (visitas periódicas, cobros, agenda): ninguna construcción
+  XLSForm lo expresa. Si el proceso del cliente lo necesita es una regla programada (motor M1, lo que
+  en el producto se llama «formularios automáticos»: `forms_set_schedule_rule`, `forms-builder` §4.13),
+  fuera del traductor. No es `ops_automation_*`, que pertenece al board de ops.
 
 ---
 
@@ -621,6 +755,11 @@ Ejemplo verificado (fixture de 3 forms): `waves = [{wave:0, forms:["s10-20"], ma
   plantilla de tarea por instancia, columnas fijas si el interno tiene tope chico, o texto.
 - El repetidor guarda **arrays paralelos** por componente. Lógica entre instancias
   (`indexed-repeat`, `position(..)`) no tiene equivalente.
+- El número de instancias que usa el servidor es el **largo máximo** entre los arrays hermanos del
+  repetidor, sin contar `conditional`/`calculation`/`age` (desde 2026-10-12; antes contaba el primer
+  array). Un operando que no es del mismo repetidor y llega como array se toma en `[0]` (salvo la
+  suma de agregación de §4.4). Un `relevant` dentro del repeat que apunta a un campo del mismo repeat
+  se evalúa por instancia.
 
 ---
 
@@ -654,7 +793,7 @@ traducido y afecta lógica o datos.
 `W_CONSTRAINT_CLIENT_ONLY`, `W_DERIVED_CHAIN`, `W_HIDDEN_ARITH_ZERO`, `W_UNUSED_CALCULATE`,
 `W_META_DROPPED`, `W_MEDIA_LOST`, `W_DUP_NAME`, `W_UNKNOWN_REF`, `W_ROW_WITHOUT_TYPE`,
 `W_CONTROLLER_NOT_ELIGIBLE`, `W_NO_NAME`, `W_PATTERN_NOT_ENFORCED` (`review`: se emitió un
-`textConfig.pattern`, que en Dynamo no bloquea el envío), `W_DUP_LABEL` (`review`: varios componentes de captura
+`textConfig.pattern`, que el navegador no bloquea y el servidor solo con `pattern_enforcement`, §0.3), `W_DUP_LABEL` (`review`: varios componentes de captura
 con el mismo label en el mismo nivel — típico "Observaciones" ×N de un checklist; el CSV de
 respuestas, el PDF genérico y el editor de plantillas de tarea los distinguen solo por label, y en
 un maestro R12 deriva la columna del label → colisión. El script no renombra: desambiguá).
@@ -708,7 +847,7 @@ preguntas form por form. Cada clave también existe como flag (las flags pisan a
 | `text_numbers` (`--text-numbers`) | `D_TEXT_NUMBERS` | `pattern` · `number` | `pattern` |
 | `date_format` (`--date-format`) | `D_DATE_FORMAT` | `DD/MM/YYYY` · `YYYY-MM-DD` · `MM/DD/YYYY` | `DD/MM/YYYY` |
 | `lang` (`--lang`) | idioma | sufijo de `label::` | `settings.default_language` |
-| `barcode`, `ack` | `D_BARCODE`, `D_ACK` | el script emite `text` / `checkbox`; `barcode`/`qr` nativo (§3.1.1) y `link_required` se resuelven a mano con el dueño | — |
+| `barcode`, `ack` | `D_BARCODE`, `D_ACK` | el script emite `text` / `checkbox`; `qr` modo `read` (§3.1.1) y `link_required` se resuelven a mano con el dueño | — |
 
 Decisiones sin clave (siempre a mano): `D_MASTER_FOR_SOURCE` y `D_COLUMN_MAP` (se resuelven en
 `--sources`), `D_PK` (`forms_set_form_pk`), `D_DEFAULT_STATIC`, `D_LABEL_HTML` (se quitan
@@ -797,7 +936,9 @@ cd "$(dirname "$S")" && python3 -m unittest discover -s tests
 El script se autovalida y marca `schema_valido = no` + exit 1 si encuentra:
 
 - `type` fuera de los 27; ids de componente/grupo duplicados; `label` vacío; `required` no booleano.
-- claves fuera del contrato en componentes, grupos o schema (p. ej. `sourceRef`, `kidField`).
+- claves fuera del contrato en componentes, grupos o schema (p. ej. `sourceRef`, `kidField`; también
+  `partitionRules`/`membershipRules`, que sí existen pero se agregan a mano después de la última
+  corrida con `--strict`).
 - `groupId` inexistente; `radio/select/checkbox` sin `options` ni `dataSource`; values de opción
   vacíos o duplicados.
 - `conditionalDisplay`/`blockingRules`: `showWhen` fuera de su vocabulario, `controlledBy`
@@ -819,6 +960,7 @@ El script se autovalida y marca `schema_valido = no` + exit 1 si encuentra:
       forma pero roto en uso. **Corré la última pasada con `--strict`** (exit 1 si queda alguno).
 - [ ] Ningún `W_DUP_LABEL` sin decidir (labels repetidos → columnas indistinguibles en CSV/PDF).
 - [ ] Cada `blocker` y `review` de `warnings.json` resuelto o aceptado por el dueño.
+- [ ] La respuesta de `forms_create_form` no trae `conditional_config_warnings` (§12 paso 8).
 - [ ] `valueField`/`labelField`/`fields`/`dynamicFilter.field` son values reales de
       `column_mapping` (un nombre mal escrito no da error: devuelve "Sin datos").
 - [ ] Si el form es maestro: PK (R10/R11) y modos — no van en el schema, van por tool.
@@ -845,22 +987,20 @@ node extract-schema.mjs --config configs/<cliente>-kid.<env>.json [--only <slug>
   (versiones viejas del form, o valores libres) y columnas del bronze sin nodo en el XForm. Es el
   detector de un `mapValues` incompleto en la carga de datos.
 
-**Limitaciones del parser v1 que tenés que corregir a mano** (este script Python ya las hace bien;
-úsalo como referencia):
+**Limitaciones del parser v1 que tenés que corregir a mano** (desde 2026-10-07, commit `96b8d3a3`,
+ya traduce bien `time`, `geopoint` → `location`, upload no imagen → `file_single`,
+`today()`/`now()` → `date`/`time` con `defaultToNow`, `acknowledge` → `checkbox` "Confirmo"/`OK`, y
+avisa el tope de repeat 100; para las que siguen, este script Python ya las hace bien: usalo como
+referencia):
 
 | `xform-parser.mjs` hoy | Correcto |
 |---|---|
-| `time` → `text` | `time` |
-| `geopoint` → `text` | `location` (solo `geotrace/geoshape` sin equivalente) |
-| upload no-imagen → `image_single` | `file_single` |
-| todo `calculate` → `calculation` (incluido `today()`) | según la expresión (§4.4) |
+| `calculate` distinto de `today()`/`now()` → `calculation` | según la expresión (§4.4) |
 | `select1` → siempre `select` | radio/select (`D_SELECT_WIDGET`) |
-| `trigger` (acknowledge) → `info_text` (pierde el dato) | `checkbox` de una opción |
 | `dateTime` → `date` (pierde la hora) | `date` + `time` |
 | `relevant`/`calculate`/`constraint`/`required` con expresión → solo aviso | §4 |
 | grupos anidados planos sin combinar `relevant` | §6 |
 | claves de traza (`sourceRef`, `kidField`, `sourceAppearance`, `linkedSource`, `sourceBindType`, `repeatCountExpr`) **dentro** del componente | quitarlas antes de crear: el MCP las guardaría |
-| aviso de repeat "tope del sistema: 20" | el tope es **100** |
 | `search('linked_…')` se reconoce, `search('csv')` no | toda `search()` es dataSource (§5) |
 | avisos como strings libres | — |
 
@@ -890,11 +1030,13 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
 7. **Creá en QA/sandbox, nunca directo en producción:**
    `forms_create_form({project_id: <QA>, title: <suggestedTitle>, schema: <contenido de <slug>.schema.json>})`.
 8. **Releé** con `forms_get_form({form_id})` y compará contra el borrador (mismo nº de
-   componentes, grupos, reglas).
+   componentes, grupos, reglas). Si la respuesta de `forms_create_form` trae
+   `conditional_config_warnings`, corregí cada uno con `forms_update_form` antes de seguir: el
+   script emite muchos `conditional` (flags, `if`, `coalesce`, lookups).
 9. **Envío de prueba** con una llave real del maestro: el lookup tiene que resolver (no "Sin
    datos"), las visibilidades y las reglas de bloqueo tienen que comportarse como en el XLS.
    Mirá lo guardado con `forms_list_form_responses`. Si un derivado lee un `info_text` dinámico y
-   enviás por MCP, mandá ese valor resuelto.
+   enviás por MCP, mandá ese valor resuelto (§0.3).
 10. **Acceso, PK, notificaciones, PDF:** con `forms-builder` (no salen del XLS).
 11. **Producción:** recién con QA validado y orden del dueño; replicar en el proyecto PROD (o
     promoción de proyecto con `forms-legacy-migration` si además hay datos).
@@ -929,13 +1071,17 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
 
 ## 14. Qué no está verificado en vivo
 
-- Que el servidor acepte un `conditional` con `branches: []` (constantes de `calculate`/`hidden`).
-- El motor SQL autoritativo con cadenas de derivados de >1 nivel (flags anidados): en el cliente
-  convergen por renders sucesivos; en el servidor ◐ — **probar con un envío real**.
-- `number` en modo `count` sobre un campo de repetidor, y `filterMode: "array-contains"`.
+- Cadenas de derivados de >1 nivel (flags anidados): el motor SQL las resuelve con un punto fijo
+  acotado y el navegador converge por renders sucesivos; **probalo igual con un envío real**.
+- `filterMode: "array-contains"`. (`number` en modo `count` ya está leído en código: cuenta en el
+  navegador, también por instancia en un repetidor, sin recálculo en el servidor.)
 - `blockingRules` sobre campos de un repetidor (comportamiento por instancia).
-- Que un `info_text` visible de lookup quede en `response_data` con el valor resuelto (se infiere
-  de R14; confirmalo con `forms_list_form_responses` en el primer envío).
+- El conteo de instancias con un `calculation add` de operando estático `1` dentro del repetidor,
+  sumado desde fuera (§4.4): una cadena de 2 niveles que no se probó con un envío real.
+- El estado en PROD de los interruptores `pattern_enforcement`, `option_enforcement`,
+  `number_type_enforcement`, `conditional_components_enforcement` e
+  `info_text_dynamic_server_recompute` (nacen apagados; las corridas registradas de
+  `enforcement-flags.yml` son solo contra QA).
 - Semántica exacta de `role::` de survey en Smap (columna vs fila) y de `turnstile` de Smap.
 - Tipos KoBo con un XLS real; Survey123.
 - El XLS Smap/KID real usado para validar el script produjo: dialecto `smap`, nivel **B**
@@ -954,9 +1100,11 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
 - **`selected(${x},'v')` → `contains`** — `contains` es subcadena: `'si'` matchea `'sinsentido'`.
   Es `equals`.
 - **Regex sin anclar** — Dynamo no ancla: `[0-9]{3}` acepta `"abc1234xyz"`. Siempre `^(?:…)$`, y
-  compilala: una regex inválida rompe el render del campo.
-- **Creer que `textConfig.pattern` hace cumplir el formato** — solo avisa; el envío pasa igual.
-  Una constraint que el negocio exige se decide con el dueño (`W_PATTERN_NOT_ENFORCED`).
+  compilala: una regex que no compila la rechaza el MCP (`TEXT_PATTERN_INVALID`); si llega por otra
+  vía, el campo queda sin validar con un aviso de configuración.
+- **Creer que `textConfig.pattern` hace cumplir el formato** — el navegador solo avisa y el bloqueo
+  del servidor (P0015) depende de un interruptor apagado por defecto. Una constraint que el negocio
+  exige se decide con el dueño (`W_PATTERN_NOT_ENFORCED`).
 - **Elegir el value de las opciones form por form** — se decide una vez por cliente; si va a haber
   histórico de KID, el dato real es el **label**.
 - **Adivinar nombres de columna del maestro** desde el header del CSV — salen del label del
@@ -971,7 +1119,18 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
   solo lectura) — listalos y que el dueño decida, o fijá una política (`required_policy`).
 - **Crear los consumidores antes que los maestros** — el `dataSource` no tiene a qué apuntar; seguí
   las olas de `fuentes.json`.
-- **Cargar el CSV de un maestro en loop sin `skip_notifications: true`** — dispara un correo por fila.
+- **Cargar el CSV de un maestro en loop sin `skip_notifications: true`** — dispara un correo por fila
+  (y, con el flag, no se crean tareas ni ledger de consentimiento: no lo uses si necesitás las tareas).
+- **Usar en un form de PROD un tipo o config que solo existe en la fase 1.2** (`type: "barcode"`,
+  `masterSource`, `uniqueCode`, `georeference`) porque `forms-builder` lo documenta — el MCP lo
+  guarda en silencio y el form muestra «Tipo de componente no soportado». Para un código de barras,
+  §3.1.1.
+- **Dar por hecho que "no relevante = no se guarda"** — lo hace el navegador (salvo repetidores),
+  no un envío por MCP/API; si importa, `clearWhenHidden: true` (§4.3).
+- **Dejar el «Sin datos» por defecto en un `concat`** que alimenta una PK o una columna de maestro:
+  `emptyPlaceholderBehavior: "empty"` (§4.4).
+- **Ignorar `conditional_config_warnings`** de `forms_create_form`: el form se guardó con un
+  `conditional` que el servidor no resuelve o borra en silencio.
 - **Copiar el XLS de un cliente al repo del plugin** (o salidas del script con sus labels) — los
   fixtures son sintéticos y la salida va fuera del repo.
 - **Crear directo en producción** — primero QA/sandbox, envío de prueba, y recién con orden del dueño
