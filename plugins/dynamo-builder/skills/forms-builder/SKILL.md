@@ -1761,10 +1761,10 @@ Como `qr`/`barcode`, juega UNO de dos roles según `geoConfig.mode`:
 
 | Rol | `mode` | Qué hace | Cuándo |
 |---|---|---|---|
-| **Maestro** (el formulario ES la lista de puntos) | `"master"` | Fija el punto de UN elemento: GPS tomado en el sitio, o una dirección que Azure Maps convierte en coordenadas y que el administrador confirma en un mapa | Alta de los puestos de control, sedes, equipos fijos |
+| **Maestro** (el formulario ES la lista de puntos) | `"master"` | Fija el punto de UN elemento, con la forma (o las formas) que permita el constructor: GPS tomado en el sitio, una dirección que Azure Maps convierte en coordenadas y que el administrador confirma en un mapa, o la **latitud y la longitud escritas** (grados decimales) | Alta de los puestos de control, sedes, equipos fijos |
 | **Lectura** (el formulario USA la lista) | `"read"` | Captura el GPS del teléfono y lo mide contra el maestro; **solo deja enviar si `distancia + precisión ≤ umbral`** | La ronda, la visita, el reporte de campo |
 
-**Configuración.** Estos cuatro ejemplos están verificados contra el validador TS de la integración
+**Configuración.** Estos ejemplos están verificados contra el validador TS de la integración
 (`validateGeoReferenceConfig`, `shared/derivedFields/schemaValidation.ts`) y contra su espejo SQL
 (`forms_validate_geo_config`) con un recurso compartido real: no devuelven errores ni avisos. Los
 nombres de columna son los de TU recurso compartido (se derivan del label, R12) y `resourceId` es su uuid.
@@ -1773,6 +1773,15 @@ nombres de columna son los de TU recurso compartido (se derivan del label, R12) 
 {
   "id": "comp-ubicacion-puesto", "type": "georeference", "label": "Ubicación del puesto", "required": true,
   "geoConfig": { "mode": "master", "allowGps": true, "allowAddress": true, "addressCountry": "CO" }
+}
+```
+Maestro con las **tres formas** de fijar el punto (GPS en el sitio, dirección y coordenadas escritas). Quien carga un
+elemento elige entre las que permitas; si el punto ya se conoce (un levantamiento, otro sistema) basta
+`{ "mode": "master", "allowCoordinates": true }`:
+```json
+{
+  "id": "comp-ubicacion-puesto", "type": "georeference", "label": "Ubicación del puesto", "required": true,
+  "geoConfig": { "mode": "master", "allowGps": true, "allowAddress": true, "allowCoordinates": true, "addressCountry": "CO" }
 }
 ```
 Lectura **sin prefiltro** (busca el puesto dentro del radio):
@@ -1814,8 +1823,8 @@ ancla tiene que estar en el mismo repetidor (o en la raíz).
 | Clave de `geoConfig` | Modo | Significado |
 |---|---|---|
 | `mode` | ambos | `"master"` o `"read"`. Cualquier otro valor se rechaza (`22023`), no se degrada a un default |
-| `allowGps`, `allowAddress` | maestro | Booleanos; **al menos uno en `true`**. `allowAddress` suma el flujo «dirección → Azure Maps → mapa de confirmación»; el GPS en el sitio siempre es la salida para puestos rurales o mineros |
-| `addressCountry` | maestro | País de las direcciones, ISO-3166 alfa-2 en mayúsculas. Ausente = `CO`. Con cualquier país distinto de `CO` ninguna dirección se acepta directo: siempre pide confirmar el pin en el mapa |
+| `allowGps`, `allowAddress`, `allowCoordinates` | maestro | Las **tres formas de fijar el punto**. Booleanos (ausente o `null` = `false`); **al menos una en `true`** (`allow_none`). `allowGps`: GPS tomado en el sitio. `allowAddress`: el flujo «dirección → Azure Maps → mapa de confirmación». `allowCoordinates`: dos campos, latitud y longitud, en grados decimales (punto o coma; se guardan 7 decimales y, si se escriben más, se redondea; la pantalla avisa 0,0, un punto fuera del país y menos de 5 decimales, y no bloquea). **No hay geocodificación inversa**: la dirección es solo una entrada para llegar a las coordenadas. Puestos rurales o mineros: nunca por dirección, sino GPS en el sitio o coordenadas escritas. El editor crea el componente con GPS y dirección y **sin** `allowCoordinates`, así que ese es el default efectivo. `allowCoordinates` en un componente `read` es un error (`key_not_of_mode`): el modo lectura sigue exigiendo GPS |
+| `addressCountry` | maestro | País de las direcciones, ISO-3166 alfa-2 en mayúsculas. Ausente = `CO`. Con cualquier país distinto de `CO` ninguna dirección se acepta directo: siempre pide confirmar el pin en el mapa. Con coordenadas permitidas sirve además para avisar si el punto cae fuera del país (hoy solo `CO`) |
 | `resourceId` | lectura | Uuid del recurso compartido del maestro, **del mismo proyecto** que el formulario |
 | `idColumn` | lectura | Columna con el **id inmutable** del elemento (se guarda en `<id>__match_id`). Usá el `auto_id` del maestro o su PK; con otra columna el validador avisa (warning `id_column_unstable`) |
 | `labelColumn` | lectura | Columna con el nombre que se le muestra al operario y queda en la evidencia |
@@ -1825,7 +1834,13 @@ ancla tiene que estar en el mismo repetidor (o en la raíz).
 
 **Reglas de configuración que el builder tiene que conocer** (todas rechazan con `22023` al guardar con
 `forms_create_form` / `forms_update_form`; el mensaje dice cuál):
-- Las claves de un modo no se mezclan con las del otro (`thresholdMeters` en un maestro es error).
+- Las claves de un modo no se mezclan con las del otro (`thresholdMeters` en un maestro es error, y `allowCoordinates` en un `read` también).
+- Un maestro necesita **al menos una de las tres formas** (`allowGps`, `allowAddress` o `allowCoordinates`) en `true`: con las tres en `false`
+  o ausentes el servidor rechaza con `22023`. Cada una, si está, es un booleano (`"true"` o `1` se rechazan, no se degradan).
+- `allowCoordinates` es **configuración de la pantalla, no un control del servidor**: el servidor acepta los cuatro orígenes
+  (`gps_en_sitio`, `direccion`, `direccion_ajustada`, `coordenadas`) con cualquier configuración del maestro, así que un agente
+  que carga puntos con `origin: "coordenadas"` no depende de que la clave esté en `true`. Tampoco es una restricción de
+  seguridad: no la presentes como si impidiera cargar coordenadas.
 - **Un solo maestro por formulario y fuera de repetidores**: una columna del recurso es un valor por respuesta.
 - `idColumn`, `labelColumn`, `locationColumn` y `dynamicFilter.field` tienen que estar en el `column_mapping` del
   recurso; un nombre mal escrito NO se convierte en «sin filtro», es un error.
@@ -1840,7 +1855,7 @@ como el resto de los tipos). Los sufijos salen de `src/utils/scanFieldKeys.ts`: 
 
 | Clave | Valor | Quién lo decide |
 |---|---|---|
-| `<id>` (maestro) | `{latitude, longitude, lat, lng, origin, accuracy?, address_input?, geocode?, threshold_m?}`. `origin`: `gps_en_sitio` (con `accuracy` > 0 y ≤ 50), `direccion`, `direccion_ajustada` o `coordenadas` (sin `accuracy`). `threshold_m` = umbral propio del elemento, entero 5..1000. Si vienen las dos parejas de coordenadas tienen que ser iguales. Una clave que no está en esta lista → `22023` | Quien llena el maestro; el servidor valida la forma |
+| `<id>` (maestro) | `{latitude, longitude, lat, lng, origin, accuracy?, address_input?, geocode?, threshold_m?}`. `origin`: `gps_en_sitio` (con `accuracy` > 0 y ≤ 50), `direccion`, `direccion_ajustada` o `coordenadas` (sin `accuracy`; es lo que guarda la pestaña «Coordenadas» y lo que cargan los agentes). `threshold_m` = umbral propio del elemento, entero 5..1000. Si vienen las dos parejas de coordenadas tienen que ser iguales. Una clave que no está en esta lista → `22023` | Quien llena el maestro; el servidor valida la forma |
 | `<id>` (lectura) | `{latitude, longitude, lat, lng, accuracy, capture_method: "gps"}` | El teléfono (la medición) |
 | `<id>__match_id` | Valor de `idColumn` del elemento elegido | El cliente lo propone; el servidor lo valida |
 | `<id>__geo` | `{status: "verified", element_id, element_label, distance_m, accuracy_m, threshold_m, threshold_source: "element" \| "component", element_point, element_threshold_m, verified_by: "server" \| "client"}` | **El servidor lo reescribe entero**: lo que mande el cliente se descarta |
@@ -1866,9 +1881,10 @@ La hora de la evidencia es la de la respuesta. El valor de una lectura **no se a
 **Qué puede y qué no puede hacer un agente (MCP).**
 - **Puede** definir el componente (`forms_create_form` / `forms_update_form`; `forms_get_form` devuelve el
   `geoConfig`), crear el recurso compartido (§4.1) y **cargar los elementos del maestro** con
-  `forms_submit_private_response`, dando el punto con `origin: "coordenadas"` (la interfaz nunca produce ese
-  origen; la vista lo rotula «Coordenadas cargadas, sin medición»). Escribir en el maestro no es una lectura:
-  no lleva marca de canal.
+  `forms_submit_private_response`, dando el punto con `origin: "coordenadas"` (también es el origen que guarda la
+  pestaña «Coordenadas» de la pantalla cuando el maestro la permite; el servidor no distingue un punto tipeado en la
+  pantalla de uno que cargó un agente, y la vista lo rotula «Coordenadas cargadas, sin medición»). Escribir en el
+  maestro no es una lectura: no lleva marca de canal.
 ```json
 { "comp-ubicacion-puesto": { "latitude": 6.2482625, "longitude": -75.588032, "lat": 6.2482625, "lng": -75.588032,
                               "origin": "coordenadas", "threshold_m": 30 } }
@@ -1886,8 +1902,10 @@ La hora de la evidencia es la de la respuesta. El valor de una lectura **no se a
    contra el viejo (por ejemplo, sin red) cae con `GEO_ELEMENT_UNAVAILABLE` y vuelve a medir.
 2. `forms_create_shared_resource` desde ese formulario con las columnas que vas a usar: el `auto_id`, el
    código, el nombre y **el componente `georeference`** (su columna publica el punto como JSON en texto).
-3. Cargá los puestos (por la UI uno a uno, o por MCP como arriba). La semilla de desarrollo de forms-dynamo
-   (`db/dev-seed/20_in3.sql`) arma un ejemplo completo con 6 puestos públicos, rondas con y sin prefiltro y con repetidor.
+3. Cargá los puestos (por la UI uno a uno —con GPS, dirección o coordenadas escritas, según lo que permita el maestro—, o por MCP
+   como arriba). La semilla de desarrollo de forms-dynamo (`db/dev-seed/20_in3.sql`) arma un ejemplo completo con 6 puestos
+   públicos, rondas con y sin prefiltro y con repetidor, y un maestro con las tres formas (clave = código, `offline_enabled`) con su ronda
+   de lectura por código.
 4. Creá los formularios de lectura. Con prefiltro, el ancla es una lista (`select`) cuyo `valueField` es la
    misma columna que `dynamicFilter.field`.
 5. Probá el flujo con una persona y un teléfono en el sitio (o con la ubicación simulada de las opciones de
@@ -1929,7 +1947,8 @@ nueva de la app».
 
 **Sin red.** Funciona si el maestro se precacheó (el formulario declara el `resourceId`): el teléfono mide contra
 la copia local, encola, y el servidor revalida al sincronizar. Sin copia y sin red, el campo bloquea con «No hay
-datos del maestro en este dispositivo». Carga masiva: `georeference` está excluido (no existe carga masiva de
+datos del maestro en este dispositivo». Escribir un punto en el maestro funciona sin red (la pestaña «Coordenadas» no llama a nada y el valor se
+encola como cualquier otro; sin red no hay mapa ni búsqueda por dirección). Carga masiva: `georeference` está excluido (no existe carga masiva de
 puntos ni de lecturas), así que uno obligatorio deja cada fila de la plantilla en «Campo requerido».
 
 **Sensibilidad.** El valor de una lectura es el GPS de una persona: el diccionario de campos lo clasifica
@@ -1949,6 +1968,10 @@ emergencia de Daniel; nunca la propongas como parte de un formulario.
 - No uses un `georeference` maestro dentro de un repetidor, ni dos maestros en el mismo formulario.
 - No cargues coordenadas con `origin: "gps_en_sitio"` ni `accuracy` si no las midió un teléfono en el sitio:
   para un agente el origen honesto es `coordenadas`.
+- No dejes un maestro con las tres formas en `false`, ni pongas `allowCoordinates` en un componente `read`: el servidor rechaza los dos
+  con `22023`. Para verificar en el sitio la lectura exige GPS, nunca coordenadas escritas.
+- No le prometas a quien carga puntos otros formatos de coordenada: la pantalla acepta solo grados decimales (`-75.56359` o
+  `-75,56359`), no `1.234,5`, `75.5 W`, grados-minutos-segundos, UTM ni MGRS.
 - No prometas verificar por MCP, por carga masiva ni por integración: las lecturas las hace una persona con la app.
 - No uses la georreferencia como prueba de presencia fuerte: detecta lo trivial (responder desde la casa, un
   agente), no un GPS simulado.
