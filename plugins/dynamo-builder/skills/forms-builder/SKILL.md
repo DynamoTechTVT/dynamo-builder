@@ -26,9 +26,9 @@ de Analytics, Auth, Ops y del resto de los repos NO se re-verificó el 2026-10-2
 auditoría del 2026-10-12 (`analytics-mcp` 0.73.0, `auth-mcp` 1.11.0; `analytics-dynamo` main `91c298f1`,
 `mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e`, `auth-dynamo` main `ef528e6`).
 
-**La fase 1.2 ya está en PROD (2026-10-21).** Los tipos `barcode` y `georeference`, las claves nuevas de
+**La fase 1.2 ya está en PROD (2026-10-19).** Los tipos `barcode` y `georeference`, las claves nuevas de
 `qrConfig`/`biometricConfig`, la revalidación de lecturas en el servidor y los códigos
-`P0011`–`P0013`/`P0016`–`P0018` llegaron a `main` de `forms-dynamo` con el release #1919: el commit de la
+`P0011`–`P0013`/`P0016`–`P0018` llegaron a `main` de `forms-dynamo` con el release #1892 (2026-10-19): el commit de la
 integración (`e75e11b0`, #11642) es ancestro de `main`, `FORM_COMPONENT_TYPES` de `main` lista 29 tipos y los
 workflows «Deploy to Production» y «Deploy Forms DB» de ese merge terminaron en verde. `forms-mcp` 1.53.3
 trae su validación (`validateScanConfig`, `validateGeoReferenceConfig`). §3.13.1 y §3.13.2 se escribieron el
@@ -871,8 +871,8 @@ info_text  calculation  conditional  link_required  auto_id  user  role  age
 
 Cualquier `type` fuera de esa lista no existe en producción — no lo inventes.
 
-`barcode` y `georeference` (§3.13.1, §3.13.2) son de la fase 1.2 y **llegaron a PROD el 2026-10-21** (release
-#1919 de forms-dynamo; `FORM_COMPONENT_TYPES` de `main` `a83f51e5` los lista, así que el catálogo pasó de 27 a 29
+`barcode` y `georeference` (§3.13.1, §3.13.2) son de la fase 1.2 y **llegaron a PROD el 2026-10-19** (release
+#1892 de forms-dynamo; `FORM_COMPONENT_TYPES` de `main` `a83f51e5` los lista, así que el catálogo pasó de 27 a 29
 tipos). Antes de ese release el servidor no validaba el `type` y un `barcode` se guardaba sin error. Hoy el
 servidor valida la configuración de los dos al guardar (`22023`); lo que sigue mostrando «Tipo de componente no
 soportado» es una app o PWA **vieja**, sin actualizar (§3.13.1, §3.13.2).
@@ -1592,7 +1592,7 @@ la uses. Sí funciona **offline**: los modelos de `face-api` ya viven en
 Estructuralmente calcado del patrón `biometric` de arriba: dos modos
 independientes, con el mismo patrón de "maestro vía shared_resource". Hasta la fase 1.2 `qrConfig` aceptaba
 únicamente `mode`, `payloadNamespace`, `resourceId`, `matchField` e `idField`, y el match de un `qr` en
-`read` lo validaba solo el cliente; **desde el release del 2026-10-21 el servidor valida además las claves
+`read` lo validaba solo el cliente; **desde el release del 2026-10-19 el servidor valida además las claves
 nuevas (`masterSource`, `uniqueCode`, `allowManualEntry`, `displayFields`, …) y revalida cada lectura nueva
 contra el maestro** (§3.13.1). Los dos modos de la tabla de abajo son los de siempre.
 
@@ -1642,9 +1642,9 @@ carga masiva ni en `OFFLINE_INCOMPATIBLE_TYPES`, así que ninguna de las dos lo 
 el pedido lo necesita en bulk, offline o herencia de task template, construilo una vez
 y medí el comportamiento real antes de prometerlo.
 
-#### 3.13.1 `barcode`, códigos de terceros y los dos roles (maestro / lectura) — [fase 1.2, en PROD desde 2026-10-21]
+#### 3.13.1 `barcode`, códigos de terceros y los dos roles (maestro / lectura) — [fase 1.2, en PROD desde 2026-10-19]
 
-> Liberado a PROD con el release #1919 de forms-dynamo (2026-10-21). Esta sección se escribió el 2026-10-12 contra la rama `feature/fase-1-2-integracion`; el 2026-10-22 se contrastó con `validateScanConfig` y con las notas de envío de `forms-mcp` 1.53.3 (modos, `masterSource`, `uniqueCode`, `formats`, `displayFields` ≤ 2, la regla de la PK y los códigos `P0011`–`P0013`/`P0016`) y no se encontraron diferencias. Una app o PWA **vieja** (sin actualizar) sigue mostrando «Tipo de componente no soportado» en un `barcode`. Antes del release, PROD aceptaba en `qrConfig` solo `mode`, `payloadNamespace`, `resourceId`, `matchField` e `idField`, no revalidaba el match en el servidor y no emitía `P0011`–`P0013`/`P0016`.
+> Liberado a PROD con el release #1892 de forms-dynamo (2026-10-19). Esta sección se escribió el 2026-10-12 contra la rama `feature/fase-1-2-integracion`; el 2026-10-22 se contrastó con `validateScanConfig` y con las notas de envío de `forms-mcp` 1.53.3 (modos, `masterSource`, `uniqueCode`, `formats`, `displayFields` ≤ 2, la regla de la PK y los códigos `P0011`–`P0013`/`P0016`) y no se encontraron diferencias. Una app o PWA **vieja** (sin actualizar) sigue mostrando «Tipo de componente no soportado» en un `barcode`. Antes del release, PROD aceptaba en `qrConfig` solo `mode`, `payloadNamespace`, `resourceId`, `matchField` e `idField`, no revalidaba el match en el servidor y no emitía `P0011`–`P0013`/`P0016`.
 
 Desde la fase 1.2 existe el tipo **`barcode`** (código de barras 1D) y `qr` y `barcode` comparten el
 mismo bloque de configuración. Sirven para **códigos de terceros** (un QR o una barra que ya viene
@@ -1811,9 +1811,9 @@ ese formulario no se puede enviar desde esa app hasta que se actualice.
   a propósito (garantía de que alguien realmente escaneó). Podés cargar el resto de los campos.
 - No uses un `qr`/`barcode` maestro dentro de un grupo repetidor (la unicidad es por elemento).
 
-#### 3.13.2 `georeference` — georreferencia con geocerca contra un maestro (IN3) — [fase 1.2, en PROD desde 2026-10-21]
+#### 3.13.2 `georeference` — georreferencia con geocerca contra un maestro (IN3) — [fase 1.2, en PROD desde 2026-10-19]
 
-> Liberado a PROD con el release #1919 de forms-dynamo (2026-10-21). Se escribió contra la rama `feature/fase-1-2-integracion`; el 2026-10-22 se contrastó con `validateGeoReferenceConfig` de `forms-mcp` 1.53.3 (claves de `geoConfig` por modo, las tres formas `allowGps`/`allowAddress`/`allowCoordinates`, `thresholdMeters` 5..1000, `dynamicFilter` y las reglas de configuración) y con la fuente `georeference` de las plantillas PDF (`latlng`, `link`, `geo_verificacion`): sin diferencias. Una app o PWA **vieja** muestra «Tipo de componente no soportado» en el campo. Antes del release, un `georeference` guardado en PROD salía «Tipo de componente no soportado» y no existían `geoConfig`, la verificación de la geocerca ni los códigos `P0017`/`P0018`.
+> Liberado a PROD con el release #1892 de forms-dynamo (2026-10-19). Se escribió contra la rama `feature/fase-1-2-integracion`; el 2026-10-22 se contrastó con `validateGeoReferenceConfig` de `forms-mcp` 1.53.3 (claves de `geoConfig` por modo, las tres formas `allowGps`/`allowAddress`/`allowCoordinates`, `thresholdMeters` 5..1000, `dynamicFilter` y las reglas de configuración) y con la fuente `georeference` de las plantillas PDF (`latlng`, `link`, `geo_verificacion`): sin diferencias. Una app o PWA **vieja** muestra «Tipo de componente no soportado» en el campo. Antes del release, un `georeference` guardado en PROD salía «Tipo de componente no soportado» y no existían `geoConfig`, la verificación de la geocerca ni los códigos `P0017`/`P0018`.
 
 Desde la fase 1.2 existe el tipo **`georeference`** («Georreferencia»). Sirve para **no dejar enviar un
 formulario si el operario no está donde dice estar**: el formulario de ronda le pide que declare en qué
@@ -3809,7 +3809,7 @@ resuelve en el correo real. Gates en la base: sesión, proyecto no nulo y entitl
   lista no trae nombres; adivinar el proyecto equivocado escribe en el
   workspace de otro cliente (§1.1).
 - **Usar `barcode`, `georeference` o las claves nuevas de `qrConfig`/`biometricConfig` sin avisar de las apps
-  viejas** — son de la fase 1.2 (en PROD desde 2026-10-21): una app o PWA sin actualizar muestra el campo como
+  viejas** — son de la fase 1.2 (en PROD desde 2026-10-19): una app o PWA sin actualizar muestra el campo como
   «Tipo de componente no soportado» y, si es obligatorio y visible, ese form no se puede enviar desde ella
   (§3.13.1, §3.13.2).
 - **Crear una regla programada o una cascada sin `enabled:false`** — en las dos, `enabled` omitido al crear
@@ -3836,7 +3836,7 @@ resuelve en el correo real. Gates en la base: sesión, proyecto no nulo y entitl
 Por MCP solo llega el mensaje (con el código SQLSTATE o el token); el MCP traduce por substring del mensaje.
 Dos filas son del camino HTTP público y **no se emiten por MCP** (`P0009` y `23505`; se marcan en la tabla).
 Los códigos de la fase 1.2 (`P0011`–`P0013`, `P0016`–`P0018`) están en §3.13.1 y §3.13.2 y se emiten desde el
-release del 2026-10-21 (salvo que su interruptor esté apagado; el estado en PROD no se verificó).
+release del 2026-10-19 (salvo que su interruptor esté apagado; el estado en PROD no se verificó).
 
 | Código | Mensaje / clave | Cuándo | Qué hacer |
 |---|---|---|---|
