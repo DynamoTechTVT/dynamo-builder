@@ -100,7 +100,7 @@ tenés que tener resuelto ANTES de llamarlas.
 | Consentimiento | `forms_list_consent_purposes`, `forms_set_form_consent_config`, `forms_get_consent_status`, `forms_list_consent_records`, `forms_record_client_attestation` | Catálogo cerrado de finalidades — no se crean finalidades nuevas por acá. |
 | Recursos compartidos | `forms_create_shared_resource`, `forms_list_shared_resources`, `forms_check_shared_resource_values`, `forms_set_shared_resource_readers`, `forms_update_shared_resource` | Solo catálogo — nunca vuelca el contenido de la tabla dinámica. `read_role_ids` (en create y en `forms_set_shared_resource_readers`, reemplazo completo; `null` reabre, `[]` se rechaza) limita qué roles del proyecto leen las **filas** del recurso (además de los admins). Con roles lectores, los selectores de los forms que usan el recurso quedan **vacíos** para quien no tenga el rol y para anónimos de un form público: antes de ponerla, listá qué forms lo usan como `dataSource` y qué roles los llenan. Crear un recurso exige ser project-admin (un delegado `forms-management` no alcanza, aunque la descripción de la tool diga lo contrario). `forms_update_shared_resource` (desde 1.53) edita nombre, columnas y filtro de un recurso existente; no lo borra. §4.1. |
 | Plantillas de tarea | `forms_create_task_template`, `forms_update_task_template`, `forms_list_task_templates`, `forms_list_tasks`, `forms_list_task_template_skips` | Los 4 tabs (General/Asignación/Herencia/Filtros) en una sola llamada, con pre-vuelo de validación. Aceptan también `one_task_per_response`, `allow_submit_after_due`, `notify_on_assign`, `start_date`/`due_date` dinámicos, `auto_complete`, `complete_on_submit`, `group_by`, `title_template`, `enforce_inheritance` (la herencia la impone el servidor y el form destino pasa a ser **solo por tarea**), `reassign_overdue_role_id` (barrido diario que pasa las vencidas a un rol) y `token_rc_components` (opciones de recursos compartidos para tareas por enlace), §4.2. `forms_list_task_template_skips` explica por qué una respuesta NO generó tarea. `forms_list_tasks` devuelve `is_overdue` e `is_started` por fila y filtra con `overdue` y `started` (habilitadas vs próximas, desde 1.53.0; §4.2). Si tu `ToolSearch` no muestra los últimos parámetros, tu listado está cacheado. |
-| Notificaciones | `forms_list_custom_notifications`, `forms_create_custom_notification`, `forms_update_custom_notification`, `forms_delete_custom_notification`, `forms_list_notifications`, `forms_retry_notification`, `forms_webhook_timeout_report` | Crear (email o webhook, con condiciones), editar (destinatarios, activo, condiciones, asunto, cuerpo, plantilla PDF) y borrar (con `expected_name`). `is_active` nace en **`true`** al crear: manda correos reales desde la próxima respuesta que cumpla las condiciones, así que creala apagada y probala. `include_pdf` solo se fija al crear (§4.4). `forms_webhook_timeout_report` mide los timeouts de webhooks y su desenlace (§4.4). |
+| Notificaciones | `forms_list_custom_notifications`, `forms_create_custom_notification`, `forms_update_custom_notification`, `forms_delete_custom_notification`, `forms_list_notifications`, `forms_retry_notification`, `forms_webhook_timeout_report` | Crear (email o webhook, con condiciones), editar (nombre, destinatarios, activo, condiciones, asunto, cuerpo, plantilla PDF y `include_pdf`) y borrar (con `expected_name`). `is_active` nace en **`true`** al crear: manda correos reales desde la próxima respuesta que cumpla las condiciones, así que creala apagada y probala. `forms_webhook_timeout_report` mide los timeouts de webhooks y su desenlace (§4.4). |
 | Plantillas PDF | `forms_list_pdf_templates`, `forms_create_pdf_template`, `forms_update_pdf_template`, `forms_begin_pdf_template_upload` + `forms_finish_pdf_template_upload` | CRUD completo de plantillas genéricas y overlay, incluida la subida del PDF base. Sin delete físico: la baja es `is_active:false`. Detalle en la skill `forms-pdf-builder`. |
 | Roles y accesos | `forms_list_project_roles`, `forms_create_project_role`, `forms_delete_project_role`, `forms_set_user_role`, `forms_list_form_roles`, `forms_set_form_role`, `forms_list_menu_access`, `forms_grant_menu_access`, `forms_set_responses_level` | Lo que antes era UI-only (pantalla "Roles del Proyecto" y tab "Control de Acceso" del form). Ver §4.9. |
 | Cascadas entre forms | `forms_list_cascade_rules`, `forms_set_cascade_rule`, `forms_preview_cascade`, `forms_list_cascade_log` | Al guardar una respuesta del form A, versiona respuestas vivas del form B enlazadas. §4.12. |
@@ -240,7 +240,7 @@ si hace falta, que lo resuelva un admin desde la UI):
   tool para **escribirlas**. Estos campos no están en la whitelist de
   `forms_update_form.patch`. (`offline_enabled` y `test_mode_enabled` ya no son gap: desde 1.53 se
   escriben con `forms_set_form_flags`, §4.11.)
-- **`include_pdf` de una notificación existente** y el cambio de canal, `target_url` o `secret_ref` —
+- **El cambio de canal, `target_url` o `secret_ref`** de una notificación existente —
   `forms_update_custom_notification` no los toca; se fijan al crear con `forms_create_custom_notification`
   o desde la UI (§4.4).
 - **Copiar el PDF base al clonar un form** — `forms_copy_form` clona las FILAS de
@@ -2675,8 +2675,10 @@ forms_create_custom_notification({
 - **Webhook:** `target_url` (solo `https://*.dynamotech.co`) y `secret_ref` obligatorios; el MCP solo
   acepta `secret_ref: "OPS_INTAKE_TOKEN"`. Se rechazan `targets`, `subject`, `body_content`, `pdf_*` e
   `include_pdf:true`. Un webhook activo manda cada respuesta nueva (envelope JSON) a `target_url` con ese
-  secreto como Bearer: creá los de prueba con `is_active:false`.
-- `include_pdf` solo se fija al CREAR (o desde la UI): `forms_update_custom_notification` no lo toca.
+  secreto como Bearer: creá los de prueba con `is_active:false` (`include_pdf:false` sí pasa al crear; al
+  editar, un webhook rechaza `include_pdf` con cualquier valor).
+- `include_pdf` se fija al crear y también se edita con `forms_update_custom_notification` (`true`/`false`;
+  ver más abajo). ⚠️ Con `include_pdf:true` cada envío genera el PDF y, si falla, el correo no sale.
 - **`conditions`** (0–20, default `[]` = dispara en toda respuesta): `{ field_id, operator, value }` con el
   vocabulario de guion bajo (`equals | not_equals | contains | not_contains | greater_than | less_than |
   greater_than_or_equal | less_than_or_equal | is_empty | is_not_empty`); `value` obligatorio salvo en
@@ -2727,12 +2729,13 @@ Los tres `target_type` válidos, exhaustivo:
 
 `targets` es **reemplazo completo**, nunca merge — lo que no mandás se pierde.
 Tope 20 destinatarios (rechazado en validación antes de tocar la red). Un canal
-`webhook` rechaza `targets`, `subject`, `body_content`, `pdf_template_id` y `pdf_filename_template`: ahí
-son editables `is_active`, `conditions` y `conditions_logic` (`target_url`/`secret_ref` no: borrala y
-recreala). Sin ninguno de los ocho campos editables (`targets`, `is_active`, `conditions`,
-`conditions_logic`, `subject`, `body_content`, `pdf_template_id`, `pdf_filename_template`) la tool no toca
+`webhook` rechaza `targets`, `subject`, `body_content`, `pdf_template_id`, `pdf_filename_template` **e
+`include_pdf` con cualquier valor** (también `false`) → `updated:false`: ahí son editables `name`,
+`is_active`, `conditions` y `conditions_logic` (`target_url`/`secret_ref` no: borrala y recreala). Sin
+ninguno de los diez campos editables (`name`, `targets`, `is_active`, `conditions`, `conditions_logic`,
+`subject`, `body_content`, `pdf_template_id`, `pdf_filename_template`, `include_pdf`) la tool no toca
 la fila (`updated:false`). `conditions` también es reemplazo completo: omitido no se toca, `[]` borra todas
-y la notificación pasa a disparar en toda respuesta. La respuesta trae `previous` (los ocho campos ANTES) y
+y la notificación pasa a disparar en toda respuesta. La respuesta trae `previous` (los diez campos ANTES) y
 `actor` (tu identidad): **no hay tabla de auditoría de escrituras en este dominio**, así que ese es el
 único rastro que queda — guardalo si el cambio importa.
 
@@ -2740,16 +2743,22 @@ y la notificación pasa a disparar en toda respuesta. La respuesta trae `previou
 referencian esa fila por `centralized_notification_id` en `task_templates` (§4.2).
 No es deducible desde el nombre de la tool.
 
-Más campos editables de una notificación email (verificados en el código, 2026-10-12):
+Más campos editables de una notificación email (verificados en el código, 2026-10-12; `include_pdf` y
+`name`, 2026-10-24):
 
 - `subject` (1–500) y `body_content` (1–20000): **no** aceptan `null` ni `""` (un CHECK
   exige ambos en canal email). Usan el mismo motor de variables que el nombre del PDF
   (`{{form_title}}`, `{{<label_normalizado_de_un_campo>}}`).
 - `pdf_template_id`: qué plantilla PDF usa; `null` explícito vuelve a la default del
-  form. Se valida que sea del MISMO form. **Asignarla no activa el link al PDF**: eso es
-  `include_pdf`, que solo se fija al crear la notificación (o desde la UI).
+  form. Se valida que sea del MISMO form. **Asignarla no activa el PDF**: eso es
+  `include_pdf:true`, que puede ir en la misma llamada.
 - `pdf_filename_template` (≤500): nombre de descarga del PDF; `""` se guarda como NULL
   (vuelve a `<response_id>.pdf`).
+- `include_pdf` (boolean): `true` activa el PDF, `false` lo desactiva, omitido no se toca. ⚠️ Activarlo
+  hace que cada envío genere el PDF y, si falla, el correo no sale (invariante del dominio): medí el
+  impacto antes, como con `is_active`. Verificado en PROD (forms 1.53.12) el 2026-10-24.
+- `name` (1-255, con trim): renombra; es único por form y sensible a mayúsculas; un nombre ya usado en
+  el form devuelve `updated:false` sin tocar la fila. Editable también en webhook.
 
 **Webhook, adjuntos y condiciones:**
 - **Webhook:** solo a `https://*.dynamotech.co` (CHECK en DB); `secret_ref` es el nombre del
@@ -2762,8 +2771,7 @@ Más campos editables de una notificación email (verificados en el código, 202
 - **Condiciones:** por MCP (`conditions`/`conditions_logic`, al crear y al editar) o desde la UI;
   vocabulario con guion bajo (vocabulario 3 de §3.9).
 
-**Gap vigente (acotado):** `include_pdf` no se puede cambiar en una notificación ya creada (solo al
-crearla o desde la UI), y el canal, `target_url` y `secret_ref` de una existente no se editan (borrala y
+**Gap vigente (acotado):** el canal, `target_url` y `secret_ref` de una existente no se editan (borrala y
 recreala). Un webhook con un secreto distinto de `OPS_INTAKE_TOKEN` es UI.
 
 Diagnóstico de entrega: `forms_list_notifications({ project_id, status:
@@ -3699,8 +3707,8 @@ resuelve en el correo real. Gates en la base: sesión, proyecto no nulo y entitl
     valor ya resuelto (§0, "Envío por MCP/API").
 13b. **Carga de datos** (si el pedido trae histórico): por MCP en loop con `skip_notifications:true` y un
     `idempotency_key` por fila, o por la API M2M y la skill `forms-legacy-migration` (§4.14).
-14. **Cerrar avisando lo que falta manualmente** — ventana de disponibilidad, `include_pdf` de una
-    notificación ya creada — todo lo listado en los gaps de §0. `offline_enabled` y el modo prueba se fijan con
+14. **Cerrar avisando lo que falta manualmente** — ventana de disponibilidad y todo lo listado en los
+    gaps de §0. `offline_enabled` y el modo prueba se fijan con
     `forms_set_form_flags` (§4.11): decidí si el form va offline y dejá el modo prueba apagado antes de
     publicar. No lo des por hecho.
 
