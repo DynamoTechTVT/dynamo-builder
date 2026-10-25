@@ -1,0 +1,85 @@
+name: CI
+
+# Gate mínimo de PR (sweep de seguridad 2026-10-25, track H, CS-24). Este repo no tenía ningún workflow: hoy el único
+# chequeo es el escaneo de secretos. Cuando se sumen más jobs (tests de scripts, lint), entran al `needs` de `ci-gate`,
+# que es el check pensado para exigirse en `qa` y `main`.
+#
+# gitleaks: sustituto de GitHub Secret Protection (decisión de Daniel). El BINARIO (MIT) con versión fija y sha256
+# verificado, NO `gitleaks-action` (exige licencia de pago para organizaciones). Reglas y allowlist: `.gitleaks.toml`.
+# Escanea solo `base..head` del PR: ~15 s de trabajo real, 1 min facturado por PR (mínimo por job). Sin secrets ni
+# `environment`: solo el GITHUB_TOKEN de solo lectura del checkout.
+# Para subir la versión: cambiar GITLEAKS_VERSION y GITLEAKS_SHA256 (linux_x64 de gitleaks_<versión>_checksums.txt).
+on:
+  pull_request:
+    branches:
+      - qa
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets-scan:
+    name: secrets-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar gitleaks (versión fija, sha256 verificado)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/gitleaks.tgz" "$URL"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C "${RUNNER_TEMP}" gitleaks
+
+      - name: Escanear los commits del PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/gitleaks" git \
+            --config .gitleaks.toml \
+            --log-opts="${BASE_SHA}..${HEAD_SHA}" \
+            --redact --no-banner --exit-code 1 .
+
+  # ci-gate — agregador. `if: always()` + evaluación explícita de `needs.*.result`: un `always()` pelado reportaría
+  # verde con un job en rojo. Un `skipped` o `cancelled` NO aprueba.
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs:
+      - secrets-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Colapsar el resultado de los jobs dependientes
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
+          BAD="$(echo "$NEEDS_JSON" | jq -r '
+            [ to_entries[]
+              | select(.value.result != "success")
+              | "\(.key)=\(.value.result)" ]
+            | join(", ")')"
+          if [ -n "$BAD" ]; then
+            echo "::error::CI gate ROJO - jobs no exitosos: $BAD"
+            exit 1
+          fi
+          echo "CI gate VERDE."
