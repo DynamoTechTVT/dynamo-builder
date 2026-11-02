@@ -383,6 +383,8 @@ sin dejar datos huérfanos (ver R10/R11).
 | **Carga masiva (bulk upload)** | (UI/wizard — no hay tool MCP de carga masiva. Por agente: `forms_submit_private_response` en loop con `skip_notifications: true` (solo global-admin) y un `idempotency_key` por fila; para migrar un legado con idempotencia por `client_local_id`, la API M2M de §4.14 y la skill `forms-legacy-migration`) | Migrar histórico de un sistema legado, o cargar en lote datos que ya existen en otro formato. Ver la lista EXACTA de tipos excluidos abajo. |
 | **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
 
+**Un form público con Turnstile (Cloudflare) se prueba en Claude in Chrome, no por MCP.** `forms_submit_public_response` no ejercita el widget, así que no valida lo que ve una persona. Daniel abre el link público en Chrome; Claude llena, envía y verifica la respuesta con `forms_list_form_responses`. En PROD Cloudflare suele pasar sin desafío: el estado «verificación pendiente» no se reproduce ahí y se prueba en QA (EGM Solicitud de ingreso `862e9e43`, #14134, 2-nov-2026).
+
 **Tipos excluidos de la carga masiva en PROD, lista exacta** (`extractProcessableFields`,
 `src/services/bulkUploadService.ts`, forms-dynamo `main`): `signature`, `location`, `georeference`,
 `file_single`, `file_multiple`, `image_single`, `image_multiple`, `info_text`, `link_required`, `user`, `role`,
@@ -1728,6 +1730,8 @@ no los hardcodees.
 Ninguna clave hermana entra al `column_mapping` de un recurso ni se pivotea en Fabric. Un código
 **capturado** no tiene PNG ni «Etiqueta»: solo los generados.
 
+**Consumidores de un lector (`dependsOn` a un `qr`/`barcode` en `read`) filtran por la columna del `idField`.** El motor resuelve el `dependsOn` con `<id>__match_id` (el `idField`), nunca con el código escaneado (`resolveScanAwareDependValue`, `src/utils/scanFieldKeys.ts`). Un `dataSource.dynamicFilter`, `filters[]` dinámico o `dynamicContent.dataSources[].dynamicFilter` que filtra por la columna del `matchField` (cuando ≠ `idField`) da cero filas: el select oculto no se autoselecciona, no viaja en el envío y la tarea que lo hereda nace vacía, online y offline. Caso real: EGM Marcación `3a774833` hasta v21 (#14231, corregido en v22); auditoría del patrón: #14258.
+
 **Receta del maestro de códigos (dos pasos que no se pueden saltar):**
 1. Creá el formulario maestro con el campo de código en modo `generate` (`uniqueCode: true`; con
    `masterSource: "capture"` si los códigos ya vienen impresos por un tercero).
@@ -1805,6 +1809,9 @@ ese formulario no se puede enviar desde esa app hasta que se actualice.
 **Qué NO hacer.**
 - No pongas un `qr`/`barcode` en `read` sin `idField` (el campo no funciona y el formulario no se puede
   volver a guardar hasta completarlo).
+- No filtres los consumidores de un lector (`dependsOn` a un `qr`/`barcode` en `read`) por la columna del
+  `matchField` cuando ≠ `idField`: el motor resuelve el `dependsOn` con `<id>__match_id` y el filtro da cero
+  filas (EGM Marcación `3a774833` v21, #14231; auditoría #14258).
 - No uses `mode: "generate"` con `masterSource: "capture"` y esperes que el formulario invente códigos:
   captura = el operario escanea uno que ya existe.
 - No intentes "cargar" lecturas con `forms_submit_*`, carga masiva o migración: se rechazan con `P0012`
