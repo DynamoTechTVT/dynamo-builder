@@ -1537,10 +1537,42 @@ motor.
 
 Los dos aceptan **`defaultToNow: true`**: precargan fecha/hora actual al abrir el
 form. Es la forma correcta de "fecha de registro" — no la pidas como campo
-obligatorio que el usuario tipea. Se calcula con la hora local del navegador al abrir el
+obligatorio que el usuario tipea. Se siembra con la hora local del dispositivo al abrir el
 form y solo si el campo está vacío. **No existe un default estático** para un campo de
 captura (no hay `defaultValue` fuera de `conditional`); `systemManaged.default` no sirve
 como sustituto: exige PK y bloquea la edición humana del campo (§3.9.2).
+
+Con `defaultToNow: true` (y solo ahí: en otro caso `forms_create_form`/`forms_update_form`
+rechazan con `NOW_FIELD_INVALID:`) hay dos propiedades más. Si no las mandás, el campo se
+comporta como siempre; el editor web no las escribe cuando quedan en su valor por defecto.
+
+| Propiedad | Valores | Ausente = | Qué hace |
+|---|---|---|---|
+| `nowTimestamp` | `"open"` \| `"submit"` | `"open"` | Cuándo se toma la hora: al abrir el form o al tocar **Enviar** |
+| `nowEditable` | `true` \| `false` | `true` | `false` = el usuario no la puede cambiar (visible = solo lectura) |
+
+- **`"submit"` = hora del toque de Enviar**, también al enviar un borrador retomado y al
+  encolar sin señal (la cola guarda esa hora, no la de la sincronización). Es la hora del
+  **dispositivo**: el servidor no la valida.
+- El campo igual se siembra al abrir (valor provisorio visible) y se reescribe al enviar en
+  lo que viaja. Las `blockingRules`/`conditionalDisplay` que lean ese campo ven el valor
+  provisorio de la apertura.
+- Edición manual: con `"submit"`, un campo **oculto** o con `nowEditable: false` siempre se
+  estampa; uno **visible y editable** que el usuario cambió (o vació) a mano viaja con su
+  valor. El borrador no guarda la hora sembrada de un campo `"submit"` que no se tocó.
+- No se estampa un campo heredado protegido (manda el valor del form de origen) ni uno
+  ocultado por `conditionalDisplay` (sigue sin viajar).
+- `"submit"` **no se admite dentro de un grupo repetidor** (`defaultToNow` ahí escribe un
+  escalar, deuda conocida); `nowEditable: false` sí.
+- En un form público con captcha, la hora es la de la reanudación del envío tras el
+  captcha (segundos después del toque).
+- Después de configurarlo: abrí el form con señal una vez en cada teléfono (un schema
+  cacheado offline sigue con el comportamiento anterior hasta refrescar), y la app
+  Android necesita un build que incluya el bundle web con esta capacidad.
+
+```json
+{ "id": "comp-marca-hora", "type": "time", "label": "Hora de marcación", "hidden": true, "defaultToNow": true, "nowTimestamp": "submit", "nowEditable": false }
+```
 
 Si lo que se necesita es la edad a partir de una fecha de nacimiento, el tipo es
 `age` (§3.7.1), no un `calculation` sobre dos `date`.
