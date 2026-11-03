@@ -128,7 +128,10 @@ usuario y, si hace falta, que lo resuelva un humano desde la UI):
   por `min_cell` se retiró el 2026-08-07: un link público sirve exactamente las
   cifras del tablero autenticado; pedir `min_cell > 0` da `min_cell_retired`.)
 - **Reordenar libremente** un dashboard: solo `analytics_move_dashboard` un
-  puesto arriba/abajo, orden plano sin carpetas.
+  puesto arriba/abajo; las carpetas de tableros se manejan con
+  `analytics_list_dashboard_folders`, `analytics_create_dashboard_folder`,
+  `analytics_rename_dashboard_folder`, `analytics_move_dashboard_folder`,
+  `analytics_delete_dashboard_folder` y `analytics_set_dashboard_folder`.
 - **Whitelabel de la organización** (logos, colores, símbolo) — solo lectura por
   acá; se administra en su dominio.
 - **Los `analytics_pbix_*`** (extraer un PBIX y proponer un spec) existen pero
