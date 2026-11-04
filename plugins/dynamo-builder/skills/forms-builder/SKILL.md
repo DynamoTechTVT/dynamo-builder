@@ -26,6 +26,10 @@ de Analytics, Auth, Ops y del resto de los repos NO se re-verificó el 2026-10-2
 auditoría del 2026-10-12 (`analytics-mcp` 0.73.0, `auth-mcp` 1.11.0; `analytics-dynamo` main `91c298f1`,
 `mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e`, `auth-dynamo` main `ef528e6`).
 
+**Actualización 2026-11-03 (ola Sprint 14 C, PROD): `forms-mcp` 1.53.45 y `analytics-mcp` 0.105.19.** El
+resto de la skill se verificó contra 1.53.3; lo que cambió con esa ola y afecta lo que armás está en §3.3
+(`maxImages` hasta 50, con una restricción vigente) y §3.9 (comparaciones numéricas con negativos).
+
 **La fase 1.2 ya está en PROD (2026-10-19).** Los tipos `barcode` y `georeference`, las claves nuevas de
 `qrConfig`/`biometricConfig`, la revalidación de lecturas en el servidor y los códigos
 `P0011`–`P0013`/`P0016`–`P0018` llegaron a `main` de `forms-dynamo` con el release #1892 (2026-10-19): el commit de la
@@ -382,6 +386,8 @@ sin dejar datos huérfanos (ver R10/R11).
 | **Form privado** | `forms_submit_private_response` | Operación interna con control de acceso: el caller necesita ser global-admin, project-admin, tener un rol que el form exige en `form_roles`, o tener una tarea asignada sobre ese form. Un form privado **sin `form_roles`** ya no acepta a cualquier miembro del proyecto al enviar (§4.9); su definición (el `schema`) sí la lee cualquier miembro con la app `forms`. La "tarea asignada" cuenta solo si es directa (`assigned_to`), no de pool por rol. Si el form es destino de una plantilla con `enforce_inheritance`, `forms_submit_private_response` lo rechaza (`22023`): solo se responde por `forms_submit_task_response` (§4.2). |
 | **Carga masiva (bulk upload)** | (UI/wizard — no hay tool MCP de carga masiva. Por agente: `forms_submit_private_response` en loop con `skip_notifications: true` (solo global-admin) y un `idempotency_key` por fila; para migrar un legado con idempotencia por `client_local_id`, la API M2M de §4.14 y la skill `forms-legacy-migration`) | Migrar histórico de un sistema legado, o cargar en lote datos que ya existen en otro formato. Ver la lista EXACTA de tipos excluidos abajo. |
 | **Task template pre-cargado** | `forms_submit_task_response` | Flujo encadenado: una respuesta en el form A dispara automáticamente una tarea en el form B, heredando campos/grupos del A. Usalo cuando el negocio tiene un proceso de varios pasos (ej. "captura" → "revisión" → "aprobación"), no para forms independientes. |
+
+**Un form público con Turnstile (Cloudflare) se prueba en Claude in Chrome, no por MCP.** `forms_submit_public_response` no ejercita el widget, así que no valida lo que ve una persona. Daniel abre el link público en Chrome; Claude llena, envía y verifica la respuesta con `forms_list_form_responses`. En PROD Cloudflare suele pasar sin desafío: el estado «verificación pendiente» no se reproduce ahí y se prueba en QA (EGM Solicitud de ingreso `862e9e43`, #14134, 2-nov-2026).
 
 **Tipos excluidos de la carga masiva en PROD, lista exacta** (`extractProcessableFields`,
 `src/services/bulkUploadService.ts`, forms-dynamo `main`): `signature`, `location`, `georeference`,
@@ -1006,6 +1012,15 @@ propio se ve aleatorio para el usuario si no lo declarás.
 multiple), `cameraOnly` (salta el diálogo galería/cámara y fuerza cámara trasera),
 `includeText` (agrega descripción por imagen; también aplica a `file_*`). Defaults del
 builder al agregar el componente: `maxImages` 1 en `image_single` y 5 en `image_multiple`.
+
+`maxImages` de `image_multiple` acepta de **1 a 50** (desde 2026-11-03, forms #14806; antes el tope era 10);
+`image_single` sigue fijo en 1. La cola offline web guarda hasta 100 MB por usuario (unas 96 fotos de ~1 MB:
+menos de dos envíos de 50). El PDF genérico muestra las 50 fotos como cajas de enlace sin paginar (#14817
+abierto) y el tope también en el servidor sigue abierto (#14815).
+⚠️ **Restricción vigente: NO configures `maxImages` > 10 en el form de un cliente** hasta que el build nativo
+nuevo (Play `versionCode` 401, hoy en borrador) se pruebe en un Android de gama baja con señal débil: el build
+400 trae la cola de 20 MB y sin tope de concurrencia (decisión C4 de STAFF, 2026-11-03). Lo de 11 a 50 es
+capacidad de la plataforma, no permiso para usarla todavía.
 ```json
 { "id": "comp-foto-evidencia", "type": "image_single", "label": "Foto de evidencia", "required": true, "cameraOnly": true, "includeText": false }
 ```
@@ -1465,6 +1480,11 @@ cross-field.
   lexicográfico = orden cronológico); cualquier otra cosa va por `parseFloat`. Por eso
   comparar una fecha con formato `DD/MM/YYYY` no ordena: el `dateFormat` es
   presentación, la comparación quiere el canónico.
+- **Negativos y exponentes (desde 2026-11-03, forms #14794):** las comparaciones `greater-than`/`less-than` del
+  servidor (`when` de cascadas, `target_filter`, `source_filter` de M1, `blockingRules` evaluadas en el
+  servidor) ahora coinciden con el `parseFloat` del cliente: `forms_parse_float_prefix` conserva el signo y el
+  exponente. Antes de esa fecha `'-3'` se evaluaba como 3 en el servidor. Los workarounds por texto
+  (`contains "-"`) siguen funcionando pero ya no hacen falta: comparás el número directo.
 - En `conditional.branches`, `greater-than`/`less-than`/`gte`/`lte` comparan **SOLO
   números** (`Number()`): una fecha u hora nunca matchea (`Number("2026-01-01")` es
   `NaN`), la rama se saltea y se cae al `defaultValue`. Para ramificar por fecha,
@@ -1535,10 +1555,42 @@ motor.
 
 Los dos aceptan **`defaultToNow: true`**: precargan fecha/hora actual al abrir el
 form. Es la forma correcta de "fecha de registro" — no la pidas como campo
-obligatorio que el usuario tipea. Se calcula con la hora local del navegador al abrir el
+obligatorio que el usuario tipea. Se siembra con la hora local del dispositivo al abrir el
 form y solo si el campo está vacío. **No existe un default estático** para un campo de
 captura (no hay `defaultValue` fuera de `conditional`); `systemManaged.default` no sirve
 como sustituto: exige PK y bloquea la edición humana del campo (§3.9.2).
+
+Con `defaultToNow: true` (y solo ahí: en otro caso `forms_create_form`/`forms_update_form`
+rechazan con `NOW_FIELD_INVALID:`) hay dos propiedades más. Si no las mandás, el campo se
+comporta como siempre; el editor web no las escribe cuando quedan en su valor por defecto.
+
+| Propiedad | Valores | Ausente = | Qué hace |
+|---|---|---|---|
+| `nowTimestamp` | `"open"` \| `"submit"` | `"open"` | Cuándo se toma la hora: al abrir el form o al tocar **Enviar** |
+| `nowEditable` | `true` \| `false` | `true` | `false` = el usuario no la puede cambiar (visible = solo lectura) |
+
+- **`"submit"` = hora del toque de Enviar**, también al enviar un borrador retomado y al
+  encolar sin señal (la cola guarda esa hora, no la de la sincronización). Es la hora del
+  **dispositivo**: el servidor no la valida.
+- El campo igual se siembra al abrir (valor provisorio visible) y se reescribe al enviar en
+  lo que viaja. Las `blockingRules`/`conditionalDisplay` que lean ese campo ven el valor
+  provisorio de la apertura.
+- Edición manual: con `"submit"`, un campo **oculto** o con `nowEditable: false` siempre se
+  estampa; uno **visible y editable** que el usuario cambió (o vació) a mano viaja con su
+  valor. El borrador no guarda la hora sembrada de un campo `"submit"` que no se tocó.
+- No se estampa un campo heredado protegido (manda el valor del form de origen) ni uno
+  ocultado por `conditionalDisplay` (sigue sin viajar).
+- `"submit"` **no se admite dentro de un grupo repetidor** (`defaultToNow` ahí escribe un
+  escalar, deuda conocida); `nowEditable: false` sí.
+- En un form público con captcha, la hora es la de la reanudación del envío tras el
+  captcha (segundos después del toque).
+- Después de configurarlo: abrí el form con señal una vez en cada teléfono (un schema
+  cacheado offline sigue con el comportamiento anterior hasta refrescar), y la app
+  Android necesita un build que incluya el bundle web con esta capacidad.
+
+```json
+{ "id": "comp-marca-hora", "type": "time", "label": "Hora de marcación", "hidden": true, "defaultToNow": true, "nowTimestamp": "submit", "nowEditable": false }
+```
 
 Si lo que se necesita es la edad a partir de una fecha de nacimiento, el tipo es
 `age` (§3.7.1), no un `calculation` sobre dos `date`.
@@ -1728,6 +1780,8 @@ no los hardcodees.
 Ninguna clave hermana entra al `column_mapping` de un recurso ni se pivotea en Fabric. Un código
 **capturado** no tiene PNG ni «Etiqueta»: solo los generados.
 
+**Consumidores de un lector (`dependsOn` a un `qr`/`barcode` en `read`) filtran por la columna del `idField`.** El motor resuelve el `dependsOn` con `<id>__match_id` (el `idField`), nunca con el código escaneado (`resolveScanAwareDependValue`, `src/utils/scanFieldKeys.ts`). Un `dataSource.dynamicFilter`, `filters[]` dinámico o `dynamicContent.dataSources[].dynamicFilter` que filtra por la columna del `matchField` (cuando ≠ `idField`) da cero filas: el select oculto no se autoselecciona, no viaja en el envío y la tarea que lo hereda nace vacía, online y offline. Caso real: EGM Marcación `3a774833` hasta v21 (#14231, corregido en v22); auditoría del patrón: #14258.
+
 **Receta del maestro de códigos (dos pasos que no se pueden saltar):**
 1. Creá el formulario maestro con el campo de código en modo `generate` (`uniqueCode: true`; con
    `masterSource: "capture"` si los códigos ya vienen impresos por un tercero).
@@ -1805,6 +1859,9 @@ ese formulario no se puede enviar desde esa app hasta que se actualice.
 **Qué NO hacer.**
 - No pongas un `qr`/`barcode` en `read` sin `idField` (el campo no funciona y el formulario no se puede
   volver a guardar hasta completarlo).
+- No filtres los consumidores de un lector (`dependsOn` a un `qr`/`barcode` en `read`) por la columna del
+  `matchField` cuando ≠ `idField`: el motor resuelve el `dependsOn` con `<id>__match_id` y el filtro da cero
+  filas (EGM Marcación `3a774833` v21, #14231; auditoría #14258).
 - No uses `mode: "generate"` con `masterSource: "capture"` y esperes que el formulario invente códigos:
   captura = el operario escanea uno que ya existe.
 - No intentes "cargar" lecturas con `forms_submit_*`, carga masiva o migración: se rechazan con `P0012`
