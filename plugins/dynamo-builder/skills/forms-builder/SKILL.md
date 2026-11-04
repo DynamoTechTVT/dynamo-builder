@@ -26,6 +26,10 @@ de Analytics, Auth, Ops y del resto de los repos NO se re-verificó el 2026-10-2
 auditoría del 2026-10-12 (`analytics-mcp` 0.73.0, `auth-mcp` 1.11.0; `analytics-dynamo` main `91c298f1`,
 `mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e`, `auth-dynamo` main `ef528e6`).
 
+**Actualización 2026-11-03 (ola Sprint 14 C, PROD): `forms-mcp` 1.53.45 y `analytics-mcp` 0.105.19.** El
+resto de la skill se verificó contra 1.53.3; lo que cambió con esa ola y afecta lo que armás está en §3.3
+(`maxImages` hasta 50, con una restricción vigente) y §3.9 (comparaciones numéricas con negativos).
+
 **La fase 1.2 ya está en PROD (2026-10-19).** Los tipos `barcode` y `georeference`, las claves nuevas de
 `qrConfig`/`biometricConfig`, la revalidación de lecturas en el servidor y los códigos
 `P0011`–`P0013`/`P0016`–`P0018` llegaron a `main` de `forms-dynamo` con el release #1892 (2026-10-19): el commit de la
@@ -1008,6 +1012,15 @@ propio se ve aleatorio para el usuario si no lo declarás.
 multiple), `cameraOnly` (salta el diálogo galería/cámara y fuerza cámara trasera),
 `includeText` (agrega descripción por imagen; también aplica a `file_*`). Defaults del
 builder al agregar el componente: `maxImages` 1 en `image_single` y 5 en `image_multiple`.
+
+`maxImages` de `image_multiple` acepta de **1 a 50** (desde 2026-11-03, forms #14806; antes el tope era 10);
+`image_single` sigue fijo en 1. La cola offline web guarda hasta 100 MB por usuario (unas 96 fotos de ~1 MB:
+menos de dos envíos de 50). El PDF genérico muestra las 50 fotos como cajas de enlace sin paginar (#14817
+abierto) y el tope también en el servidor sigue abierto (#14815).
+⚠️ **Restricción vigente: NO configures `maxImages` > 10 en el form de un cliente** hasta que el build nativo
+nuevo (Play `versionCode` 401, hoy en borrador) se pruebe en un Android de gama baja con señal débil: el build
+400 trae la cola de 20 MB y sin tope de concurrencia (decisión C4 de STAFF, 2026-11-03). Lo de 11 a 50 es
+capacidad de la plataforma, no permiso para usarla todavía.
 ```json
 { "id": "comp-foto-evidencia", "type": "image_single", "label": "Foto de evidencia", "required": true, "cameraOnly": true, "includeText": false }
 ```
@@ -1467,6 +1480,11 @@ cross-field.
   lexicográfico = orden cronológico); cualquier otra cosa va por `parseFloat`. Por eso
   comparar una fecha con formato `DD/MM/YYYY` no ordena: el `dateFormat` es
   presentación, la comparación quiere el canónico.
+- **Negativos y exponentes (desde 2026-11-03, forms #14794):** las comparaciones `greater-than`/`less-than` del
+  servidor (`when` de cascadas, `target_filter`, `source_filter` de M1, `blockingRules` evaluadas en el
+  servidor) ahora coinciden con el `parseFloat` del cliente: `forms_parse_float_prefix` conserva el signo y el
+  exponente. Antes de esa fecha `'-3'` se evaluaba como 3 en el servidor. Los workarounds por texto
+  (`contains "-"`) siguen funcionando pero ya no hacen falta: comparás el número directo.
 - En `conditional.branches`, `greater-than`/`less-than`/`gte`/`lte` comparan **SOLO
   números** (`Number()`): una fecha u hora nunca matchea (`Number("2026-01-01")` es
   `NaN`), la rama se saltea y se cae al `defaultValue`. Para ramificar por fecha,
