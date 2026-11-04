@@ -65,6 +65,11 @@ documento está verificado contra ese código. Si tu ambiente sirve otra versió
 (`dynamo_session_status` → `versiones`), lo que cambió entre una y otra lo
 confirmás con `analytics_get_spec_format`, no de memoria.
 
+**Actualización 2026-11-03 (ola Sprint 14 C, PROD):** el gateway sirve analytics-mcp **0.105.19** y forms-mcp
+1.53.45. El resto del documento sigue verificado contra 0.73.0; lo nuevo de esta ola está en §3.4
+(`inherited_from` y el orden de resolución de `inherited_columns` en `source:"tasks"`) y §4.6 (presencia con la
+identidad dentro de un repetidor).
+
 **Regla de oro si algo no calza:** cuando la forma exacta de un pedazo del spec
 no esté 100% confirmada, la salida segura es **preguntársela al sistema**, no
 inventarla: `analytics_get_spec_format({})` devuelve el JSON-Schema REAL vigente
@@ -875,7 +880,8 @@ completar) no es acá: eso es `forms_list_tasks` / `forms_submit_task_response`.
 | Clave | Regla |
 |---|---|
 | `columns` | 1..12 únicas. Cada una es: una columna propia del vocabulario cerrado `task_id`, `status`, `priority`, `due_date`, `created_at`, `completed_at`, `is_overdue`, `assigned_email`, `assigned_role`, `source_form_id`, `template_id`; un alias de `inherited_columns[].as`; o `count` (solo con `group_by`). Cualquier otro token es `invalid_spec`. |
-| `inherited_columns` | ≤ 8 `{as, target_field_id}`. `as` no puede chocar con una columna propia ni con `count`. |
+| `inherited_columns` | ≤ 8 `{as, target_field_id}`. `as` no puede chocar con una columna propia ni con `count`. Cada alias se resuelve **en orden** (analytics #14780, PROD 2026-11-03, analytics-mcp 0.105.19): (1) la respuesta propia de la tarea; (2) la versión activa del mismo registro de origen (PK lógica); (3) la respuesta de origen aunque esté inactiva. El paso 1 se enciende cuando forms proyecte `form_response_id` (#14816); mientras tanto rigen 2 y 3. Las tareas cerradas ya no pierden sus columnas heredadas. |
+| `inherited_from` | Columna propia nueva: de dónde salió el valor heredado de la fila, `"task_response"` \| `"origin_active"` \| `"origin_inactive"` \| `null`. Vale en `columns`, `group_by` y en `filters` (solo `eq`/`in`). Útil para auditar qué filas leen un origen ya dado de baja. |
 | `group_by` | Modo agregado: 1..4 columnas propias o alias. Con `group_by`, `columns` tiene que ser **exactamente** `group_by` + `"count"` (y sin `group_by`, `count` es `invalid_spec`); `order_by` prohibido; los grupos salen por conteo descendente. |
 | `filters` | ≤ 8. `field` solo columna propia o alias. `gte`/`lte` prohibidos; `between` solo sobre `due_date`, `created_at` o `completed_at` (`YYYY-MM-DD`, sobre la fecha en UTC). Usá solo `eq`, `neq`, `in`, `not_in`, `is_null`, `not_null` y `between`: el compilador de tareas no implementa otros operadores y los evalúa como falso (el componente sale vacío). `eq` y `neq` miran solo el primer valor: para varios, `in` / `not_in`. |
 | `limit` | 1..2000, default 100. |
@@ -1197,6 +1203,11 @@ Errores con nombre: `invalid_identity_field` (el campo de identidad no es un
 lookup contra un maestro), `invalid_breakdown_column` / `invalid_name_column`
 (esa columna no existe en la tabla del `shared_resource`), `invalid_place_field`.
 `name_columns` se concatena con espacio en el orden dado.
+
+**Identidad dentro de un repetidor (analytics #14787, PROD 2026-11-03):** si el campo de identidad está dentro
+de un repetidor, la presencia cuenta a **todas** las personas del envío. Evento y lugar se toman de la fila 0
+si están fuera del repetidor, o de la misma fila si están dentro. Una persona repetida en el mismo envío no
+cuenta doble.
 
 Con presencia configurada, `analytics_generate_spec_draft` arma solo el preset
 réplica (en v2, el mismo que arma el editor): `header` + `kpi` sobre `{source:"presence", field:"total_in"}` +
