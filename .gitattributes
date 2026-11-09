@@ -1,0 +1,2 @@
+# #16485: el tarball de un `uses:` remoto no puede llevar el symlink colgante .claude/skills (#16006). No borrar.
+/.claude/skills export-ignore
