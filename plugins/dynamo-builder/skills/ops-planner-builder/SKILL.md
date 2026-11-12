@@ -118,7 +118,7 @@ escribe en el proyecto equivocado. `ops_replica_mode_*` y las tools `auth_*` sol
 | Configuración del planner | `ops_planner_config_get`, `ops_planner_config_set`, `ops_status_semantics_set` | get: miembro · set: PA | `excluded_words` **reemplaza** la lista: mandá la unión |
 | Campos y catálogos | `ops_custom_field_upsert`, `ops_custom_field_archive`, `ops_taxonomy_list`, `ops_taxonomy_upsert`, `ops_taxonomy_archive` | PA | `value_type` (`catalog`/`text`/`number`) es **inmutable** una vez creado |
 | Etapas | `ops_stage_list`, `ops_stage_upsert`, `ops_stage_archive` | list: miembro · resto: PA | Renombrar es seguro (todo se ancla por id) |
-| Alta desde plantilla | `ops_project_config_copy`, `ops_sprint_series_add`, `ops_epic_upsert` | PA (copy: de los dos) | `ops_project_config_copy` tiene `dry_run` **default false**: pasá `true` primero |
+| Alta desde plantilla | `ops_project_config_copy`, `ops_sprint_series_add` (las épicas no: las épicas las crea un humano en la UI; por MCP solo se renombran con id) | PA (copy: de los dos) | `ops_project_config_copy` tiene `dry_run` **default false**: pasá `true` primero |
 | Modo réplica | `ops_replica_mode_get`, `ops_replica_mode_set` | get: miembro · set: **GA** | **Irreversible.** `dry_run` default **true** |
 | Réplica | `ops_sync_rule_add/update/list/preview/resync`, `ops_sync_runs`, `ops_sync_rule_revisions`, `ops_sync_link_list`, `ops_sync_engine_switch` | **GA** para todo lo `kind: "replica"`; runs/revisions también PA del origen | Una regla `replica` nace **inactiva** (borrador) |
 | Publicación | `ops_client_publish`, `ops_client_unpublish`, `ops_client_publication_get`, `ops_client_publication_list` | PA (+ write) | `ops_client_publish` tiene `dry_run` **default false**: pasá `true` primero |
@@ -318,8 +318,9 @@ ops_planner_config_set({ project_id: "<CLIENTE_UUID>", excluded_words: ["<existe
 > Hacelo solo sobre el proyecto cliente **recién creado y vacío**, con orden del humano. Alternativa no destructiva:
 > no hay; si dudás, no lo actives y preguntá.
 
-1. Creá la épica destino **antes** (el motor nunca crea épicas en un destino en modo réplica):
-   `ops_epic_upsert({ project_id: "<CLIENTE_UUID>", name: "Plan de trabajo" })` → `<EPICA_DESTINO_ID>`.
+1. Pedile a un humano que cree la épica destino **antes**, en la UI (Configuración del proyecto; el motor nunca crea épicas
+   en un destino en modo réplica): las épicas las crea un humano en la UI; por MCP solo se renombran con id. `ops_epic_upsert` sin `id` rechaza la llamada (ops-mcp 3.82.0).
+   Verificá que existe con `ops_list({ project: "<CLIENTE_UUID>", epica: "Plan de trabajo" })` y anotá su id → `<EPICA_DESTINO_ID>`.
 2. Preflight: `ops_replica_mode_set({ project_id: "<CLIENTE_UUID>", dry_run: true })` →
    debe dar `item_count: 0`, `factory_project: false`, `conflicts: []`.
 3. Activar: `ops_replica_mode_set({ project_id: "<CLIENTE_UUID>", dry_run: false })` → `{ applied: true }`.
