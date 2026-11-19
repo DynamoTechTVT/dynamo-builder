@@ -1,6 +1,6 @@
 ---
 name: client-onboarding
-description: Use when onboarding a new Dynamo client or tenant through the MCP gateway before building anything for it, including creating the organization and project with the auth_* tools (auth_create_organization, auth_create_project, auth_set_project_app, auth_invite_user, auth_add_project_member, auth_set_app_access), granting per-app access, assigning Forms roles and menu access, granting Analytics dashboard access, initializing PQRS or CRM (pqrs_initialize_project, crm_initialize_tenant), minting machine tokens (dynamo_token_mint), or diagnosing why an invited user cannot get in. Covers the 18 auth_* tools and their gates, the mandatory order, silent skips, the is_admin demotion trap, destructive cascades, irreversible or non-idempotent steps and what has no tool. Step 0 for forms-builder and analytics-builder; for a zero-context agent running in a global-admin session.
+description: Use when onboarding a new Dynamo client or tenant through the MCP gateway before building anything for it, including creating the organization and project with the auth_* tools (auth_create_organization, auth_create_project, auth_set_project_app, auth_invite_user, auth_add_project_member, auth_set_app_access), granting per-app access, assigning Forms roles and menu access, granting Analytics dashboard access, initializing PQRS or CRM (pqrs_initialize_project, crm_initialize_tenant), minting machine tokens (dynamo_token_mint), or diagnosing why an invited user cannot get in. Covers the 18 core auth_* tools and their gates (the gateway exposes 27; the 9 synthetic-user and session tools are listed in 1.1 only), the mandatory order, silent skips, the is_admin demotion trap, destructive cascades, irreversible or non-idempotent steps and what has no tool. Step 0 for forms-builder and analytics-builder; for a zero-context agent running in a global-admin session.
 ---
 
 # client-onboarding — alta de un cliente/tenant en Dynamo por MCP
@@ -19,6 +19,15 @@ o dashboards (otras skills), ni lo que no tiene tool (§1.5 y §18).
 `ef528e6`, forms-dynamo `main` `d3c83444`, analytics-dynamo `main` `91c298f1`, mcp-dynamo `main`
 `9abc28a`, ops-dynamo `main` `6cde33e`. Si `dynamo_session_status` reporta otras versiones (§0),
 revisá las tablas de §1 antes de confiar en ellas.
+
+**Actualización 2026-11-18.** Versiones servidas por el gateway, leídas del `package-lock.json` de `mcp-dynamo`:
+en PROD (`main`) forms-mcp 1.53.63 · analytics-mcp 0.105.22 · auth-mcp 1.16.3 · ops-mcp 3.83.0 · **pqrs-mcp 1.16.2**
+· **crm-mcp 0.10.1**; en QA (`qa`) forms-mcp 1.53.69 · analytics-mcp 0.105.24 · ops-mcp 3.84.0 · **pqrs-mcp 1.17.0**
+· **crm-mcp 0.11.1** (los últimos publicados en el registro al 2026-11-18 eran pqrs-mcp 1.17.0 y crm-mcp 0.11.1: aún no
+promovidos a PROD). Las tablas de §1 siguen verificadas contra el 2026-10-12; no se re-contaron las tools `auth_*`.
+**Adjuntos de un cliente:** la vigencia de los links públicos de adjuntos (30 días por defecto) se fija por proyecto
+u organización con `forms_get/set_attachment_link_ttl` y `forms_get/set_org_attachment_link_ttl` (la de organización,
+solo global admin): ver `forms-builder` §4.6. No forma parte del alta, pero conviene acordarla con el cliente.
 
 **Regla de oro para lo no confirmado:** si un nombre de parámetro o un código de error no está
 escrito acá, leé el schema real con `ToolSearch` (§0) y, ante la duda, **leé el recurso antes de
@@ -53,7 +62,7 @@ Mirá tres cosas del resultado:
 |---|---|
 | `ambiente` | `DEV`, `QA` o `PROD ⚠️`. **El `project_id` y el `organization_id` de un mismo cliente son DISTINTOS en QA y en PROD** (lo declara `crm_initialize_tenant`): el alta se hace una vez por ambiente y nunca se reusan ids. |
 | `dominios.auth.is_global_admin` | Tiene que ser `true`. Casi toda el alta es **solo global-admin** (§1). Un project-admin solo puede una parte (§2, tabla de roles). |
-| `versiones` | `auth` debería ser `1.11.0`. Otra versión ⇒ revisá el inventario de §1. |
+| `versiones` | `auth` hoy es `1.16.3` (PROD y QA). Otra versión ⇒ cambió el catálogo: revisá el inventario de §1. |
 
 Qué **no** te dice: `usuario.email` sale siempre `null`; no resuelve nombres de proyecto ni de
 organización (eso es `auth_list_projects` / `auth_list_organizations`, solo global-admin);
@@ -64,10 +73,14 @@ No hay probe de ops, pqrs ni crm en esta tool. [verificado]
 
 ## 1. Inventario de la superficie
 
-### 1.1 Las 18 tools `auth_*` que expone el gateway
+### 1.1 Las tools `auth_*` que expone el gateway
 
-El paquete tiene 19; `auth_session_status` **no se invoca** (su resultado sale en
-`dynamo_session_status.dominios.auth`). 6 de lectura + 12 de escritura. "Por filtro" = sin permiso
+El gateway expone 27 tools `auth_*` (auth-mcp 1.16.3 trae 28; `auth_session_status` **no se invoca**: su resultado sale en
+`dynamo_session_status.dominios.auth`). La tabla cubre 18 (6 de lectura + 12 de escritura); las otras 9, de usuarios
+sintéticos y sesiones (usuario y clave de Dynamo, sin correo), están fuera del alcance de esta skill: lecturas
+`auth_check_synthetic_username`, `auth_list_synthetic_users`, `auth_list_user_sessions`; escrituras
+`auth_create_synthetic_user`, `auth_reset_synthetic_password`, `auth_set_synthetic_user_status`,
+`auth_export_synthetic_users`, `auth_set_org_login_prefix`, `auth_revoke_user_sessions`. `auth_list_users` no lista sintéticos. "Por filtro" = sin permiso
 devuelve **0 filas** (indistinguible de "no hay"); "duro" = lanza `forbidden`.
 
 | Tool | Gate | Lo que hay que saber |
@@ -80,19 +93,19 @@ devuelve **0 filas** (indistinguible de "no hay"); "duro" = lanza `forbidden`.
 | `auth_list_projects` | global-admin, por filtro | Resuelve nombre → `project_id`. Devuelve `organization_id`, `member_count`, `app_count`. Lista vacía casi siempre = "no sos global-admin". |
 | `auth_create_project` | global-admin | `{name, organization_id, description?}`; `organization_id` obligatorio. **No idempotente.** Nace sin apps y con los global-admin como project-admin. |
 | `auth_list_project_apps` | **solo global-admin**, por filtro | Un project-admin recibe 0 filas. |
-| `auth_set_project_app` | **solo global-admin** | `{project_id, app, enabled, confirm_cascade?}`. Deshabilitar es destructivo (§15). |
+| `auth_set_project_app` | **solo global-admin** | `{project_id, app, enabled, confirm_cascade?}`. Deshabilitar es destructivo (§15). Habilitar falla con `app_not_contracted` si la organización no tiene la app contratada en DynamoLegal (§5). |
 | `auth_list_users` | global-admin, por filtro | `LIMIT 100` ordenado por email, **sin paginación**: usá siempre `search`. |
 | `auth_invite_user` | **solo global-admin** | Crea o reactiva `profiles` + membresía + apps. **No crea cuenta** (§6.3). |
 | `auth_add_project_member` | global-admin o project-admin | Usuario existente. Solo un global-admin crea admins. Upsert. |
-| `auth_set_app_access` | global-admin o project-admin | App habilitada y usuario miembro, en ese orden. `app:"auth"` promueve/degrada a project-admin. |
+| `auth_set_app_access` | global-admin o project-admin | App habilitada y usuario miembro, en ese orden. `app:"auth"` promueve/degrada a project-admin; un project-admin no le revoca `auth` a un par. |
 | `auth_list_project_members` | global-admin o project-admin, por filtro | `is_global_admin` es identidad, no autoridad. |
 | `auth_list_project_app_access` | global-admin o project-admin, por filtro | Los global-admin **no aparecen** (acceso implícito). `origin` es siempre `"project"`: ignorala. |
-| `auth_remove_project_member` | global-admin o project-admin | También borra roles y accesos de menú de Forms (§6.4). No saca a un global-admin. |
-| `auth_set_user_name` | global-admin, o project-admin de un proyecto compartido | `{user_id|email, name}`. Sin autoservicio. No migra PDFs ni correos ya emitidos. |
+| `auth_remove_project_member` | global-admin o project-admin | También borra roles y accesos de menú de Forms (§6.4). No saca a un global-admin; un project-admin no puede sacar a otro project-admin (`forbidden`), solo retirarse él. |
+| `auth_set_user_name` | global-admin, o project-admin que administre TODOS los proyectos del usuario | `{user_id|email, name}`. Si el usuario está en un proyecto ajeno, `forbidden`: lo hace un global-admin. Nunca renombra a un global-admin (`cannot_rename_global_admin`). Sin autoservicio. No migra PDFs ni correos ya emitidos. |
 | `auth_set_user_deactivated` | global-admin | `{email, action: "deactivate"|"reactivate", user_id?}`. A nivel **plataforma**; reversible. Guardas `cannot_deactivate_self`, `last_global_admin`, `email_mismatch`. |
 
-**Apps válidas** (enum de 10, igual en todas las tools que reciben `app`):
-`forms, analytics, crm, ai, legal, auth, ops, mcp, pqrs, presentation`. Cualquier otro valor lo
+**Apps válidas** (enum de 12, igual en todas las tools que reciben `app`):
+`forms, analytics, crm, ai, legal, auth, ops, mcp, pqrs, presentation, academy, api`. Cualquier otro valor lo
 rechaza el zod antes de tocar la red. `auth` **no es "una app más"** (§7.3); `ops` es solo staff de
 Dynamo y `presentation` es donde el cliente ve el plan (§11); `mcp` habilita tokens de máquina (§12).
 
@@ -111,10 +124,10 @@ Dynamo y `presentation` es donde el cliente ve el plan (§11); `mcp` habilita to
 |---|---|---|
 | Forms (acceso) | `forms_create_project_role`, `forms_delete_project_role`, `forms_list_project_roles`, `forms_set_user_role`, `forms_set_form_role`, `forms_list_form_roles`, `forms_grant_menu_access`, `forms_list_menu_access`, `forms_set_responses_level` (9) | §8 |
 | Analytics (acceso) | `analytics_grant_project_dashboards_access`, `analytics_revoke_project_dashboards_access`, `analytics_list_project_dashboards_grants`, `analytics_list_project_dashboards_grantable_principals`, `analytics_list_project_member_candidates`, `analytics_grant_dashboard_role_access`, `analytics_revoke_dashboard_role_access`, `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_principals`, `analytics_set_dashboard_inherit_form_roles`, `analytics_list_dashboard_inherited_readers` | §9 |
-| PQRS | `pqrs_initialize_project`, `pqrs_list_project_users`, `pqrs_grant_role`, `pqrs_list_roles`, `pqrs_upsert_catalog_item`, `pqrs_list_catalog` (de 35) | §10.1 |
+| PQRS | `pqrs_initialize_project`, `pqrs_list_project_users`, `pqrs_grant_role`, `pqrs_list_roles`, `pqrs_upsert_catalog_item`, `pqrs_list_catalog` (de 46) | §10.1 |
 | CRM | `crm_initialize_tenant`, `crm_tenant_status` (de 24) | §10.2 |
 
-El gateway monta 269 tools en total; acá solo se usan las de arriba.
+El gateway monta ~372 tools en PROD (399 en QA; ver `EXPECTED_TOOL_COUNT` en `manifest.ts`); acá solo se usan las de arriba.
 
 ### 1.4 Lo que agrega el gateway a TODAS las escrituras
 
@@ -123,8 +136,10 @@ El gateway monta 269 tools en total; acá solo se usan las de arriba.
   el resultado registrado sin re-ejecutar; misma key + otro input ⇒ `IDEMPOTENCY_KEY_REUSED`; en curso ⇒
   `IDEMPOTENCY_IN_PROGRESS`; huérfana ⇒ `IDEMPOTENCY_OUTCOME_UNKNOWN` (leé el recurso). Si la tool devuelve
   error, la key se libera. Garantía: a lo sumo una ejecución, **no** exactly-once. [verificado]
-- **El scope OAuth `read` NO frena escrituras de auth, forms, analytics, pqrs ni crm.** El gate real es la
-  RPC con tu identidad; `caps` solo aplica a ops. [verificado]
+- **El scope OAuth `read` SÍ bloquea toda tool de escritura del gateway (auth, forms, analytics, pqrs, crm):** responde
+  `isError` «tu sesión es de solo lectura (scope `read`)» (`WRITE_SCOPE_REQUIRED`) antes de tocar la base. Ops aplica su
+  propio gate por `caps` dentro del paquete; solo `dynamo_token_revoke` y `dynamo_token_mint` (gate propio por `caps`)
+  quedan fuera del gate central. Es un techo adicional, no la autorización: la RPC/RLS con tu identidad sigue decidiendo. [verificado]
 - **Errores de Postgres con `details:null`:** 23505 (slug repetido), 23503 y 23514 llegan sin la columna
   en conflicto. Si un 23505 no dice cuál, **leé el recurso** (`auth_list_organizations`, etc.) antes de
   reintentar.
@@ -158,14 +173,14 @@ saltean en silencio** (§7.2).
 | Rol | Puede |
 |---|---|
 | global-admin | Todo. Miembro auto-provisionado de **todo** proyecto y **no removible**; acceso implícito a toda app (no aparece en `project_app_users`). |
-| project-admin (`project_users.is_admin`) | En SU proyecto: agregar/sacar miembros (sin crear admins), otorgar/revocar apps ya habilitadas, ver miembros y accesos, renombrar a compañeros de proyecto. No habilita apps, no ve `auth_list_project_apps`. |
+| project-admin (`project_users.is_admin`) | En SU proyecto: agregar/sacar miembros (sin crear admins ni sacar a otro project-admin), otorgar/revocar apps ya habilitadas, ver miembros y accesos, renombrar a compañeros si administra todos los proyectos del usuario. No habilita apps, no ve `auth_list_project_apps`. |
 | usuario | Nada administrativo. |
 
 Triggers con efecto masivo (todos `[verificado]`):
 
 - Habilitar una app ⇒ se otorga a **todos** los project-admin del proyecto.
 - Deshabilitar ⇒ borra **todos** los accesos de esa app en el proyecto (no se restauran).
-- `is_admin:true` ⇒ la persona hereda **todas** las apps habilitadas del proyecto, no solo las de `apps`.
+- `is_admin:true` ⇒ la persona hereda **todas** las apps habilitadas del proyecto, no solo las de `apps`, salvo `ops`, que solo admite global-admins (`ops_global_admin_only`).
 - La app `auth` es el par bidireccional de `is_admin`: otorgarla promueve, revocarla degrada.
 
 ---
@@ -193,6 +208,7 @@ auth_create_organization({
 - Anotá `organization_id`. Los colores no se validan por formato (solo `min(1)`): mandá hex válido.
 - Retoque posterior de colores: `auth_set_organization_branding({organization_id, primary_color?,
   primary_color_dark?})` (al menos uno). Logos y `app_name`: consola.
+- Crear la organización crea también su cliente demo en DynamoLegal; si legal falla, la organización no se crea.
 - **Ciclo de vida:** una organización **desactivada no recibe proyectos** (`organization_deactivated`).
   Desactivar exige 0 proyectos; reactivar siempre se puede. El borrado duro es §15.
 - **Verificá:** `auth_list_organizations` devuelve la fila con tu `id` y `deactivated_at: null`.
@@ -227,7 +243,8 @@ auth_create_project({
 
 ## 5. Apps habilitadas en el proyecto
 
-**Antes de otorgar acceso a nadie.** Solo global-admin. Una llamada por app:
+**Antes de otorgar acceso a nadie.** Solo global-admin. Una llamada por app. Habilitar una app (o mover el proyecto a otra organización) falla con `app_not_contracted` (42501) si la organización no la tiene contratada en DynamoLegal: hace falta el SKU activo y, en una organización real, el contrato u otrosí firmado. Las apps gratuitas siempre se pueden habilitar; las internas solo en la organización interna de Dynamo. Ni un global-admin lo saltea: resolver la contratación en DynamoLegal y reintentar.
+
 
 ```
 auth_set_project_app({ project_id: "<project_id>", app: "forms",     enabled: true })
@@ -239,6 +256,7 @@ auth_set_project_app({ project_id: "<project_id>", app: "analytics", enabled: tr
 | `forms` | El cliente captura datos (forms). Sin la app, el usuario no es entitled: no lee forms privados ni recursos compartidos. |
 | `analytics` | El cliente ve tableros. Sin el entitlement, `dashboard_role` devuelve `NULL` aun para admins. |
 | `pqrs` / `crm` | Solo si el cliente usa ese producto (§10). |
+| `academy` / `api` | Existen en el catálogo; fuera del alcance de esta skill. |
 | `presentation` / `ops` | Solo para el planner del cliente (§11): `ops` es **solo staff de Dynamo**. |
 | `mcp` | Solo para el usuario dueño de un token de máquina (§12). |
 | `auth` | **No la habilites "por las dudas"**: habilitarla en el proyecto la materializa a los project-admin, y otorgarla a un usuario lo promueve (§7.3). |
@@ -309,6 +327,7 @@ auth_add_project_member({
 })
 ```
 
+- `auth_add_project_member` acepta `email` en lugar de `user_id` (solo útil para un global-admin; ver `user_not_found`) y `name` opcional, atómico: si el rename falla, el alta se revierte. Un project-admin solo puede pasar `name` si administra todos los proyectos del usuario.
 - ⚠️ **`is_admin` omitido vale `false` y DEGRADA.** Llamado por un global-admin (y `auth_invite_user`
   siempre lo es), el upsert fija `is_admin` al valor enviado: **re-agregar a un project-admin sin
   `is_admin: true` le quita la administración** y la app `auth`, sin error ni aviso `[inferido]` del SQL
@@ -318,7 +337,7 @@ auth_add_project_member({
 - Un project-admin que identifica por `email` recibe `user_not_found` aunque el usuario exista
   (la resolución por email filtra a global-admin): usá `user_id`.
 - `is_admin: true` solo lo puede crear un global-admin. **No lo uses para personas del cliente** salvo que
-  deban administrar el proyecto: hereda todas las apps habilitadas, incluida `ops` si está.
+  deban administrar el proyecto: hereda todas las apps habilitadas salvo `ops`, que solo admite global-admins: dar `ops` a una persona del cliente (`auth_set_app_access`, `auth_add_project_member`, `auth_invite_user`) falla con `ops_global_admin_only`.
 - ⚠️ **`auth_remove_project_member` también limpia Forms** (desde 2026-10-11): borra los `user_roles` y
   los `menu_permissions` de esa persona en ese proyecto. Re-agregarla **no los restaura**: hay que
   re-asignar roles (§8) y accesos de menú. El docstring de la tool todavía dice solo "borra su fila de
@@ -441,7 +460,7 @@ analytics_grant_project_dashboards_access({
 - Un dashboard solo se crea si el form tiene `has_analytics = true` (`forms_set_form_analytics`) y quien
   lo crea es admin o tiene un rol del form: ver `analytics-builder`.
 - **Verificá:** `analytics_list_project_dashboards_grants({project_id})` y, para saber quién es
-  project-admin, `analytics_list_project_member_candidates({project_id})` (`display_name` trae el email).
+  project-admin, `analytics_list_project_member_candidates({project_id})` (devuelve `user_id`, `display_name`, `email` e `is_project_admin`).
   Algunos docstrings de estas tools mencionan grupos y `principal_type:"user"`: están desactualizados;
   vale el schema.
 
@@ -484,7 +503,8 @@ pqrs_list_project_users({ project_id: "<project_id>" })      // a quién ofrecer
 pqrs_grant_role({ project_id: "<project_id>", user_id: "<user_id>", role: "responder", area_id: "<area_id>" })
 ```
 
-  Roles: `assistant`, `responder`, `management`, `hr`.
+  Roles: `assistant`, `responder` (exige `area_id`), `management`, `hr`, `commercial` (solo radica, sin área). El rol `hr` solo
+  lo otorga un hr del proyecto o un global-admin (un asistente no puede). `pqrs_revoke_role` existe; no se puede quitar el último asistente.
 - El formulario público de PQRS es **propio** (`pqrs_list_form_fields`/`pqrs_update_form_field`), no un
   form de DynamoForms: no lo construyas en Forms.
 - **Verificá:** `pqrs_list_roles({project_id})` y `pqrs_list_catalog({project_id})`.
@@ -552,8 +572,10 @@ dynamo_token_mint({ user_id: "<user_id>", scope: "write", label: "carga-cliente-
 - El token **actúa como su usuario dueño en TODOS los dominios** (no solo ops); la autorización la decide
   la RLS sobre ese usuario. Un `dyn_mt_` de un global-admin es un global-admin: usá un usuario con el
   mínimo acceso necesario.
-- **Entitlement `mcp`:** en QA el gateway exige que el dueño tenga la app `mcp` en algún proyecto; en PROD
-  solo audita. Otorgala con `auth_set_app_access({app: "mcp", …})` (requiere la app habilitada en el
+- **Entitlement `mcp`:** aplica a TODO principal del conector (OAuth, CLI y `dyn_mt_`), no solo a tokens de máquina. En QA
+  (`enforce`), quien no es global-admin necesita la app `mcp` otorgada en algún proyecto: sin ella recibe 401 en `/mcp`,
+  `invalid_grant` en el refresh o página 403 en el login. En PROD hoy solo audita (`observe`) y pasará a `enforce` por orden
+  de Daniel. Un invitado sin `mcp` no puede usar el conector en QA. Otorgala con `auth_set_app_access({app: "mcp", …})` (requiere la app habilitada en el
   proyecto).
 - Uso: `Authorization: Bearer dyn_mt_…` en `POST https://mcp.dynamotech.co/mcp`, con
   `Accept: application/json, text/event-stream` (obligatorio) y JSON-RPC (`tools/call`).
@@ -608,7 +630,7 @@ el alta) e `idp_error` (falla fatal del proveedor de identidad: Conditional Acce
 | Operación | Qué pasa | Segundo factor / alternativa |
 |---|---|---|
 | `auth_create_organization` / `auth_create_project` | Dos llamadas = **dos** recursos. | `auth_list_*` primero + `idempotency_key`. |
-| `auth_delete_organization` | **IRREVERSIBLE.** Borra la organización y su backup de branding (el perfil legal solo queda en el audit log). Exige organización **ya desactivada**, 0 proyectos y sin cliente en legal-dynamo (`organization_has_legal_client`). Segunda llamada: `organization_not_found`. | `confirm_organization_id` idéntico al uuid (nunca slug ni nombre). Alternativa no destructiva: `auth_set_organization_deactivated`. **No la llames "por las dudas"**: solo por pedido explícito de Daniel. |
+| `auth_delete_organization` | **IRREVERSIBLE.** Borra la organización y su backup de branding (el perfil legal solo queda en el audit log). Exige organización **ya desactivada**, 0 proyectos y que su cliente en DynamoLegal sea solo el demo sin documentos (ese se libera solo). Un cliente real o interno, o con documentos, falla con `legal_client_has_history` (o `organization_has_legal_client` por la FK): resolverlo en DynamoLegal, que no tiene tool para esto. Segunda llamada: `organization_not_found`. | `confirm_organization_id` idéntico al uuid (nunca slug ni nombre). Alternativa no destructiva: `auth_set_organization_deactivated`. **No la llames "por las dudas"**: solo por pedido explícito de Daniel. |
 | `auth_set_project_app {enabled:false}` | Borra **todos** los accesos de esa app en el proyecto; volver a habilitarla no los restaura; con `auth` además degrada a los project-admin. | Exige `confirm_cascade: true`. Antes, guardá el resultado de `auth_list_project_app_access`. |
 | `auth_remove_project_member` | Borra membresía **y** roles/menús de Forms (§6.4). | Guardar `forms_list_project_roles` y `forms_list_menu_access` antes. |
 | `forms_delete_project_role` | Revoca en silencio grants de Analytics a ese rol. | Listar grants antes (§9). |
@@ -652,7 +674,7 @@ workarounds: pedí el alta a un global-admin (Daniel).
   responden `ok: true` y nadie recibe acceso. Se ve solo en `auth_list_project_app_access`.
 - **Omitir `is_admin`** al re-agregar a un project-admin: lo degrada sin aviso (§6.4).
 - **Dar `is_admin: true` o la app `auth` a una persona del cliente "para que pueda todo":** hereda todas
-  las apps (incluida `ops`) y administra el proyecto.
+  las apps (salvo `ops`, solo global-admins) y administra el proyecto.
 - **Habilitar `ops` o dar `is_admin` en un proyecto de cliente con planner:** viola la regla de staff
   (§11).
 - **Reintentar a ciegas** una creación tras un error de red o un 23505 sin detalle: leé el recurso o usá
@@ -663,7 +685,7 @@ workarounds: pedí el alta a un global-admin (Daniel).
   sos global-admin", no "no hay".
 - **Sacar a alguien del proyecto para "refrescarlo"** y re-agregarlo: perdió sus roles y menús de Forms.
 - **Borrar un rol de Forms o deshabilitar una app para "limpiar"**: revoca accesos de otros en silencio.
-- **Esperar que el scope OAuth `read` proteja** de escrituras de auth o forms: no lo hace.
+- **Esperar que el scope OAuth `read` sea la autorización:** bloquea escrituras, pero no concede nada; decide la RPC/RLS.
 - **Creer que invitar crea la cuenta**, o probar el primer ingreso del invitado por el conector MCP.
 - **Reintentar `crm_initialize_tenant`** o buscar un reset de PQRS: uno falla y el otro no hace nada, a
   propósito.
@@ -679,9 +701,8 @@ workarounds: pedí el alta a un global-admin (Daniel).
   manual de identidad).
 - `[inferido]`, no ejecutado: la degradación por `is_admin` omitido; el borrado de un rol de Forms que
   revoca grants de Analytics; que el admin del tenant CRM no pueda ser un global-admin.
-- `[no verificado]`: si un invitado puede entrar primero por el conector MCP; que el gateway re-chequee
-  el estado del usuario en cada request de un token `dyn_at_`/`dyn_mt_` (la descripción de
-  `auth_set_user_deactivated` lo afirma; solo se verificó para JWT); que CRM funcione hoy en PROD; la
+- `[verificado]` (S4, 2026-10-25): un dueño desactivado pierde `dyn_at_` y `dyn_mt_` (401, y su familia OAuth se revoca) en ≤30 s por réplica (cache `userStatusTtlMs`, `identity.ts`); reactivarlo no resucita la sesión.
+- `[no verificado]`: si un invitado puede entrar primero por el conector MCP; que CRM funcione hoy en PROD; la
   versión de ops-mcp desplegada en PROD (`dynamo_session_status` la reporta "no disponible"); la versión
   de `@dynamotechtvt/auth` desplegada en cada app.
 - `organization_deactivated`, `ambiguous_email` y `cannot_rename_global_admin` llegan como

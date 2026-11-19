@@ -9,13 +9,15 @@ Playbook **general y para cualquier cliente**, pensado para un agente que no con
 
 Complementa a `forms-builder` §4.4 (notificaciones) y §4.5 (PDF). **No** cubre el diseño del formulario en sí ni los tableros (`analytics-builder`).
 
-> **Regla de oro:** lo que no esté marcado `[verificado]` en esta skill se construye **una vez en la UI** y se lee (JSON del editor o el PDF de "Preview"). Nunca se inventa un shape ni una propiedad. Desde fines de septiembre de 2026 (verificado contra forms-mcp 1.52.14 en PROD el 2026-10-12) las plantillas PDF **sí se gestionan por MCP**, igual que crear la notificación que las envía; la UI sigue sirviendo para el editor visual, el Preview y "Abrir PDF".
+> **Regla de oro:** lo que no esté marcado `[verificado]` en esta skill se construye **una vez en la UI** y se lee (JSON del editor o el PDF de "Preview"). Nunca se inventa un shape ni una propiedad. Desde fines de septiembre de 2026 (verificado contra forms-mcp 1.53.63 en PROD el 2026-11-18) las plantillas PDF **sí se gestionan por MCP**, igual que crear la notificación que las envía; la UI sigue sirviendo para el editor visual, el Preview y "Abrir PDF".
 
-> **Versión de referencia (2026-10-12):** forms-mcp 1.52.14 / analytics-mcp 0.73.0 / auth-mcp 1.11.0 (gateway PROD); forms-dynamo main `d3c83444`, analytics-dynamo main `91c298f1`, mcp-dynamo main `9abc28a`, ops-dynamo main `6cde33e`, auth-dynamo main `ef528e6`. Esta skill se verificó contra el código de forms-dynamo main (motor de overlays, worker de notificaciones y tools de forms-mcp) y contra los schemas de las tools.
+> **Versión de referencia (2026-11-18):** forms-mcp 1.53.63 en PROD / 1.53.69 en QA, analytics-mcp 0.105.22 / 0.105.24, auth-mcp 1.16.3, forms-dynamo main `d96f8248`. Esta skill se verificó contra el código de forms-dynamo main (motor de overlays, worker de notificaciones y tools de forms-mcp) y contra los schemas de las tools.
 
 ---
 
 ## 0. Superficie y gaps
+
+Permisos: list/create/update de plantillas, admin del proyecto o menú delegado `forms-management` (RLS); begin/finish del PDF base, solo global-admin o admin del proyecto, más entitlement de forms (el menú delegado no basta y da 42501).
 
 Superficie MCP que toca el PDF: **11 tools** (5 de plantillas, 4 de configuración de notificaciones y 2 de diagnóstico). `forms_get_form` y `forms_copy_form` sirven de apoyo.
 
@@ -31,7 +33,7 @@ Superficie MCP que toca el PDF: **11 tools** (5 de plantillas, 4 de configuraci�
 | Persistir (solo en la UI) | Los cambios hechos en la UI quedan **en memoria** hasta **Guardar** en la barra superior del formulario (modo edición). Las tools MCP escriben directo | ⚠️ En la UI, si no se guarda, se pierden |
 | **Crear** la notificación que envía el PDF | `forms_create_custom_notification({ form_id, name, targets, subject, body_content, include_pdf: true, pdf_template_id, pdf_filename_template? })` (canal email; el canal webhook no adjunta PDF) | MCP ✅. ⚠️ **Nace activa** (`is_active` es `true` por defecto): dispara en cada respuesta nueva y manda correos reales. En pruebas apunta `targets` a tu casilla (ver ejemplo abajo) |
 | Asignar o cambiar la plantilla de una notificación existente | `forms_update_custom_notification({ notification_id, pdf_template_id })` (también `pdf_filename_template`, `subject`, `body_content`, `targets` —reemplazo completo—, `is_active`). `pdf_template_id: null` la desasigna. `pdf_template_id` solo elige la plantilla; para activar el PDF mandá también `include_pdf: true` (puede ir en la misma llamada) | MCP ✅ |
-| Borrar una notificación (p. ej. la de prueba) | `forms_delete_custom_notification({ notification_id, expected_name, force? })`. `expected_name` es el `name` exacto (léelo con `forms_list_custom_notifications`); borrado físico e irreversible | MCP ✅ en el código y en el manifiesto del gateway (forms-mcp 1.52.13+). El schema de `ToolSearch` de la auditoría del 2026-10-12 aún no la listaba: si no aparece, desactiva con `forms_update_custom_notification({ notification_id, is_active: false })` y no inventes la llamada |
+| Borrar una notificación (p. ej. la de prueba) | `forms_delete_custom_notification({ notification_id, expected_name, force? })`. `expected_name` es el `name` exacto (léelo con `forms_list_custom_notifications`); borrado físico e irreversible | MCP ✅ (gateway PROD 1.53.63). Sin `force`, se rechaza si hay plantillas de tarea vinculadas. `force:true` las desvincula y pasan a mandar task_assigned + la custom por separado (doble email). Si no puedes ver todas las plantillas de tarea del proyecto (global admin, admin del proyecto o menú task-templates), se rechaza siempre. Alternativa: `is_active:false` |
 | Prender `include_pdf` en una notificación que **ya existe** | `forms_update_custom_notification({ notification_id, include_pdf: true })` (con `false` lo apaga) | MCP ✅ (forms 1.53.12, PROD, 2026-10-24). ⚠️ Desde ese momento cada envío genera el PDF y, si falla, el correo no sale (ver Invariante abajo). Solo canal email: un webhook rechaza `include_pdf` con cualquier valor |
 | Ver qué notificaciones llevan PDF | `forms_list_custom_notifications({ form_id })` → `include_pdf`, `pdf_template_id`, `pdf_filename_template`, `is_active` | MCP ✅ |
 | Diagnóstico de generación | `forms_list_notifications({ project_id, include_logs: true })` → `pdf_generation_status`, `pdf_error_detail` | MCP ✅ |
@@ -62,7 +64,7 @@ La respuesta trae la fila creada (su `id` es el `notification_id`). Cuando el PD
 
 **Invariante (ADR-0004):** si el PDF de una notificación con `include_pdf` falla al generarse, el correo **no sale**. Un PDF roto es un correo perdido: prueba la plantilla antes de activarla en un form con tráfico real.
 
-El `overlay_config` que aceptan las tools es `{ version: 1, overlays[] }` (máx 200) con tres tipos: `text`, `image` y `shape` (`circle`/`cross`/`rect`/`check`, útil para marcar casillas del formato del cliente). Cada overlay acepta `condition` opcional (`equals`/`not_equals`/`contains`/`truthy`, combinables con `and`/`or`) y fuentes de valor `literal`, `field`, `attachment`, `location` (`latlng`/`link`/`address`), `submitter` (`name`/`email`) y `submitted_at` (`es`/`iso`). `[verificado en el schema de las tools y en el código del motor, 2026-10-12]` Las reglas de render (condiciones, imágenes, páginas fuera de rango) están en §2.4.
+El `overlay_config` que aceptan las tools es `{ version: 1, overlays[] }` (máx 400; con 401 o más, zod lo rechaza antes de la red) con tres tipos: `text`, `image` y `shape` (`circle`/`cross`/`rect`/`check`, útil para marcar casillas del formato del cliente). Cada overlay acepta `condition` opcional (`equals`/`not_equals`/`contains`/`truthy`, combinables con `and`/`or`) y fuentes de valor `literal`, `field`, `attachment`, `location` (`latlng`/`link`/`address`), `submitter` (`name`/`email`), `submitted_at` (`es`/`iso`) y `georeference` (`latlng`/`link`/`geo_verificacion`, solo sobre un componente `georeference`). `[verificado en el schema de las tools y en el código del motor, 2026-10-12]` Las reglas de render (condiciones, imágenes, páginas fuera de rango) están en §2.4.
 
 Cargar las tools: `ToolSearch({query: "forms_", max_results: 80})` y confirmar el ambiente con `dynamo_session_status({})` antes de tocar nada.
 
@@ -93,7 +95,7 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 |---|---|
 | X / Y (pt) | Puntos PDF. **Origen abajo-izquierda**: en carta (612 × 792 pt), `y≈750` es arriba |
 | Página | Página del PDF base (desde 1) |
-| Fuente de valor | **Campo del formulario** · **Texto fijo** · **Remitente** · **Fecha de envío** · **Adjunto** · **Ubicación** |
+| Fuente de valor | **Campo del formulario** · **Texto fijo** · **Remitente** · **Fecha de envío** · **Adjunto** · **Ubicación** · **Georreferencia** |
 | Campo | Si la fuente es "Campo del formulario": lista de componentes por **label** |
 | Tamaño fuente | pt (el editor limita a 6-72; el schema acepta hasta 100) |
 | Ancho máx (pt) | Salto de línea por ancho |
@@ -136,11 +138,12 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 | Texto fijo | `value: { source: "literal", value }` | |
 | Remitente | `value: { source: "submitter", attr: "name" \| "email" }` | Nombre o correo de quien envió |
 | Imagen (firma o foto) | `type: "image"`, `value: { source: "attachment", fieldId, index? }`, `width`, `height` | **Firma verificada**: se pinta escalada a la caja. `index` elige el N-ésimo archivo de un campo con varios |
-| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea |
+| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea. Con `maxWidth` ninguna línea dibujada lo supera (#18037): si el texto no cabe, primero **reduce la fuente** en pasos de 0,5 pt hasta un mínimo de 4 pt o el 60 % de `fontSize`, lo que sea mayor, sin pasar de `fontSize` (nunca por debajo de 4 pt) y, solo si ni así cabe, corta duro por ancho sin perder texto. Un texto que ya cabe se dibuja igual que antes. Verificado en `functions/src/lib/pdf/overlayEngine.ts` (`forms-dynamo` `main`) |
 | Texto: campos obligatorios | `fontSize` (≤ 100) y `color` (`#RGB` o `#RRGGBB`) | Sin ellos el schema rechaza el overlay |
 | Repetidor | `repeater: { groupId, offsetX, offsetY, offsetPage, maxInstances?, startIndex? }` | `startIndex` es base 0: "Inicio" 1 = `startIndex` 0 (default, no se guarda); "Inicio" 3 = `startIndex: 2` |
 | Coordenadas | `x`, `y` en pt | **Origen abajo-izquierda**; `y` es la **línea base** del texto y la **esquina inferior** de la imagen |
 | Condición | `condition: { op, fieldId, value }` con `op` ∈ `equals`, `not_equals`, `contains`, `truthy` (sin `value`); `and`/`or` llevan `conditions: [...]` | Compara el **value guardado**, no la etiqueta (§2.4) |
+| Georreferencia | `value: { source: "georeference", fieldId, format: "latlng" \| "link" \| "geo_verificacion", instanceIndex? }` | Solo pinta sobre un componente `georeference` del schema. `geo_verificacion` solo funciona con el componente en modo `read`; en los demás casos queda vacío y sin error |
 | Fecha de envío | `value: { source: "submitted_at", format: "es" \| "iso" }` | `es` = fecha larga con hora, en hora de Bogotá; `iso` = el timestamp ISO |
 | Ubicación | `value: { source: "location", fieldId, format: "latlng" \| "link" \| "address" }` | `address` NO es una dirección: imprime `lat, lng (±Nm)`. `link` es una URL de Google Maps: se pinta como ícono de link (§2.4) |
 | Adjunto en texto | `value: { source: "attachment", fieldId, index? }` en un overlay `text` | Se pinta como ícono de link clicable, no como texto |
@@ -176,6 +179,7 @@ Las condiciones de un overlay (`condition`) comparan el **value** guardado, no l
 - `condition` compara el **value guardado** con igualdad estricta (`"OPERATIVA"`, no "Operativa"); `contains` busca en texto o lista; `truthy` = no vacío. En un overlay con `repeater`, la condición mira el campo completo, no la fila: no sirve para condicionar fila por fila.
 - Un texto que empieza con `http(s)://` se pinta como ícono de link (incluye `location` con `format: "link"` y `attachment` en un overlay de texto).
 - Las imágenes (PNG o JPEG) se estiran a la caja `width × height`: respeta la proporción en la caja.
+- Un overlay con `repeater.groupId` inexistente, o que apunta a un grupo que no es repetidor, se omite sin error. Si `maxInstances` es menor que las instancias reales, el sobrante no se pinta y solo queda un warn en el log del worker.
 - Un overlay que cae en una página que el base no tiene (también por ΔPág) se omite sin error. Revisa que el base tenga las páginas que el repetidor necesita.
 - Un error en un overlay se registra y el resto del PDF sale: se pierde solo ese overlay.
 - Pon `maxWidth` o `maxCharsPerLine` a todo texto libre: así el texto pasa por el saneo de caracteres. Sin ellos, un emoji u otro carácter fuera de Latin-1 puede hacer caer ese overlay (inferido del código, no probado).
