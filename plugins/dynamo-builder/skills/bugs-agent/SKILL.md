@@ -653,7 +653,7 @@ sigue. Después de enviar:
 > decisión de Daniel del 2026-09-17, que derogó la regla vieja): los agentes
 > interactivos, `ticket-bot` incluido, **crean, actualizan, asignan y borran
 > sin pedir permiso**. Lo que sigue en pie: nada de tickets de ruido, buscar
-> duplicados antes, nunca `done` (techo `to_be_human_reviewed`) y confirmar
+> duplicados antes, nunca `done` (techo `en_qa`) y confirmar
 > antes un borrado masivo o difícil de revertir.
 >
 > El gate mecánico es el scope del token (`mcp-dynamo`
@@ -687,7 +687,7 @@ ops_add({
   project_id: "AI Factory",          // nombre o uuid 501d4653-dfbd-45ea-a987-f30f0bbc15b7
   epica:      "forms",               // épica, NO el proyecto (alias legacy: `lane`)
   title:      "[support] Vista Respuestas: la tabla no tiene scroll propio; se scrollea el lienzo entero",
-  status:     "backlog",             // OBLIGATORIO, sin default. La raíz la pasa a todo Daniel (root_not_todo). Valores AI Factory: backlog|todo|wip|blocked|on_hold|to_be_human_reviewed|cancelled|done
+  status:     "backlog",             // OBLIGATORIO, sin default. La raíz la pasa a todo Daniel (root_not_todo). Valores AI Factory: backlog|todo|wip|blocked|on_hold|to_be_human_reviewed (decisión humana)|en_qa (techo fábrica)|cancelled|done
   repo:       "forms-dynamo",        // NOMBRE del repo, no la URL — sin esto el analyst se bloquea en el primer paso
   priority:   "P1",                  // P0|P1|P2|P3
   custom_fields: { ticket_type: "bug" },   // ⚠ NO pases dispatch_mode: dejá que se derive
@@ -754,7 +754,7 @@ idempotente sobre una cadena viva, y **un hijo `blocked` cuenta como vivo**
 (#5878): solo regenera si todos los hijos están `cancelled`. Para relanzar una
 cadena bloqueada, cancelá antes sus hijos. Motivos de `NO generada`:
 
-- `root_closed` (raíz `cancelled`/`done`/`to_be_human_reviewed`).
+- `root_closed` (raíz `cancelled`/`done`/`en_qa`; TBHR = decisión pendiente, no cerrada).
 - `root_status_not_open` (status fuera de
   `backlog|todo|wip|blocked|on_hold|delegated`).
 - `dispatch_mode=manual` o
@@ -807,7 +807,7 @@ implementar lo descrito + test que cubre el comportamiento nuevo + verificar
 que no rompe el flujo existente). **Una diferencia deliberada**: el texto del
 intake dice *"cerrar `done` con la evidencia del no-reproduce"*, y eso choca
 con el techo de §B.6 — ningún agente cierra `done`. Cuando lo escribas vos,
-dejalo sin `done`: el no-reproduce se cierra en `to_be_human_reviewed` con la
+dejalo sin `done`: el no-reproduce se cierra en `en_qa` (`qa_verified=no_aplica`, «QA no aplica: no reproduce») con la
 evidencia. Si creás el ticket a mano, este bloque lo escribís vos: nadie lo va
 a poner después.
 
@@ -860,8 +860,7 @@ board).
 
 ## B.6 Reglas duras
 
-- **Nunca cierres un ticket en `done`.** El techo de cualquier agente es
-  `to_be_human_reviewed`; solo Daniel promueve a `done`. Hay enforcement
+- **Nunca cierres un ticket en `done`.** El techo de cualquier agente es `en_qa` (`to_be_human_reviewed` = decisión humana); solo Daniel promueve a `done`. Hay enforcement
   server-side, pero **parcial y no es tu red**: solo en transporte HTTP, solo
   con scope distinto de `admin`, y solo sobre ítems **raíz** — una subtask sí
   la puede cerrar `done` un token `write`. La regla la cumplís vos.

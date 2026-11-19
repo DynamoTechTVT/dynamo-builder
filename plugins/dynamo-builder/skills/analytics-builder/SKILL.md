@@ -70,6 +70,16 @@ confirmás con `analytics_get_spec_format`, no de memoria.
 (`inherited_from` y el orden de resolución de `inherited_columns` en `source:"tasks"`) y §4.6 (presencia con la
 identidad dentro de un repetidor).
 
+**Actualización 2026-11-18 (auditoría de fábrica S14/S15).** Versiones verificadas en los lockfiles de
+`mcp-dynamo`: gateway PROD (`main`) sirve analytics-mcp **0.105.22**; gateway QA (`qa`), **0.105.24**. En el repo
+`analytics-dynamo` `main`, `EXPECTED_TOOL_COUNT = 74` (`mcp/src/tools/__tests__/surface.test.ts`): suma 12 tools
+de consola TX (antes 3) y 6 de carpetas de tableros. El gateway excluye las mismas 3 que en 0.73.0
+(`analytics_session_status` y las 2 `analytics_pbix_*`, `manifest.ts` de `mcp-dynamo`), o sea 71 por aritmética:
+**el conteo servido no se midió en vivo**; mídelo en tu sesión (`ToolSearch("analytics_")`). Las cifras «57 / 54»
+de la tabla de abajo son las de 0.73.0 y no valen hoy. Lo nuevo de esta ola está en §4.9 (consola TX completa,
+`include_inactive`, `tx_active`), §4.8 (costo de `analytics_get_dashboard_publish_state`) y el mapa `geo`
+(`query.record_load`, §7.13). El resto del documento sigue verificado contra 0.73.0.
+
 **Regla de oro si algo no calza:** cuando la forma exacta de un pedazo del spec
 no esté 100% confirmada, la salida segura es **preguntársela al sistema**, no
 inventarla: `analytics_get_spec_format({})` devuelve el JSON-Schema REAL vigente
@@ -113,7 +123,7 @@ superficie real de tu sesión, no la de un doc.**
 | Acceso — lectura (6) | `analytics_list_dashboard_principals`, `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_inherited_readers`, `analytics_list_project_dashboards_grants`, `analytics_list_project_member_candidates`, `analytics_list_project_dashboards_grantable_principals` | Las 3 `list_project_*` exigen `analytics.can_admin_project_access` (global-admin, o project-admin con el entitlement); las 3 `list_dashboard_*` exigen admin del dashboard. Un dashboard-admin que no es project/global-admin recibe `forbidden` en las 3 de proyecto. |
 | Acceso — escritura (6) | `analytics_grant_dashboard_role_access`, `analytics_revoke_dashboard_role_access`, `analytics_grant_project_dashboards_access`, `analytics_revoke_project_dashboards_access`, `analytics_set_dashboard_inherit_form_roles` (las 5 en `access-write.ts`) y `analytics_revoke_dashboard_access` (en `write.ts`: solo limpia grants directos a persona que quedaron de antes) | El acceso se da **solo por rol de Forms** (#4889, #4987). **Ninguna otorga `admin`**: admin = project-admin, global-admin o un grant directo viejo de nivel admin (R13, R14). `principal_type` de las de proyecto acepta solo `"role"`. |
 | Publicación — solo lectura (3) | `analytics_get_dashboard_publish_state`, `analytics_list_dashboard_affected_links`, `analytics_get_dashboard_link_audit` | Publicar/rotar/revocar **no tienen tool a propósito** — ver gaps. |
-| Consola de transacciones (3) | `analytics_list_tx_scope`, `analytics_get_org_tx_summary`, `analytics_get_project_tx_summary` | Capa 1 del producto (ADR-0023): volumen, no tableros. |
+| Consola de transacciones (12) | `analytics_list_tx_scope`, `analytics_get_org_tx_summary`, `analytics_get_project_tx_summary` (las dos de resumen son legado) · consumo v2: `analytics_get_project_tx_usage`, `analytics_list_tx_usage_rows`, `analytics_list_tx_usage_all`, `analytics_get_tx_plan`, `analytics_list_tx_plans`, `analytics_set_tx_plan`, `analytics_end_tx_plan`, `analytics_close_tx_month`, `analytics_reopen_tx_month` | Capa 1 del producto (ADR-0023): volumen, no tableros. Detalle y gates en §4.9. La tabla de arriba cuenta 3 porque es de 0.73.0. |
 | Legacy (1) | `analytics_set_field_config` | **[DEPRECADO]** — falla con `legacy_field_config_retired` si el dashboard ya tiene spec. |
 
 **Gaps conocidos de superficie MCP** (no inventar workarounds — avisar al
@@ -1286,6 +1296,13 @@ humano con **doble acknowledgment** (`identity_ack` sobre las superficies de
 identidad que el spec expone, `dataset_ack` sobre el modelo de datos) y el
 kill-switch viene cerrado. **No hay tool para publicar, rotar ni revocar.**
 
+**Costo de `analytics_get_dashboard_publish_state`.** La función SQL tiene `p_with_counts boolean DEFAULT true`
+(migración 17947). La tool MCP la llama con un solo argumento, así que corre la variante **completa**: calcula el
+conteo exacto de exposición de identidad (`exposed_count`) leyendo `analytics.response_values`; la liviana
+existe justamente para no leerlo. La SPA usa la variante **liviana** (`p_with_counts: false`, sin conteo ni lectura de
+`response_values`) al abrir un tablero; esa variante no tiene tool. Por eso: no la llames en bucle ni sobre muchos
+tableros; una vez por tablero y solo cuando necesites `identity_surfaces` con su número.
+
 Lo que sí podés hacer:
 
 ```
@@ -1327,6 +1344,29 @@ ventana default es del inicio del mes actual a hoy. El rollup de organización
 solo agrega los proyectos con entitlement del caller — **nunca es el total real
 de la organización** si el caller no llega a todos sus proyectos. Y cuenta TODOS
 los forms, tengan o no `has_analytics`.
+
+**Consumo v2 y TX activas [verificado en `analytics-dynamo` `main`, `mcp/src/tools/tx-console.ts`, 2026-11-18].**
+Desde #14821 solo cuenta lo que sigue **activo**: las respuestas dadas de baja no se facturan. Las lecturas
+`get_org_tx_summary`, `get_project_tx_summary`, `get_project_tx_usage`, `list_tx_usage_rows`, `get_tx_plan` y
+`list_tx_usage_all` aceptan `include_inactive` (boolean, default `false`; `true` suma las bajas). Las filas traen
+`tx_count` (sigue `include_inactive`) y `tx_active` (activas siempre; `null` en un mes cerrado antes de que el
+cierre guardara activas: ahí `tx_count` es el total facturado, con bajas). Meses como texto `'YYYY-MM'`
+(America/Bogota).
+
+| Tool | Qué hace | Gate |
+|---|---|---|
+| `analytics_get_project_tx_usage({project_id, from_month, to_month})` | Mes × form: `tx_count`, `tx_active`, `is_closed`. Ventana máx. 24 meses. Un mes sin envíos viene como una fila con `form_id` null. Cerrados: snapshot; abiertos: en vivo | global admin o admin del proyecto (no exige la app analytics) |
+| `analytics_list_tx_usage_rows({project_id, month, form_id?, limit?, offset?})` | Detalle conciliable (`response_id`, `is_active`, `total_count`); `limit` 1..500; nunca `response_data` | ídem |
+| `analytics_list_tx_usage_all({month?})` | Una fila por proyecto: `monthly_quota`, `pct_used`, `projected` (solo mes abierto) | solo global admin |
+| `analytics_get_tx_plan({project_id, month?})` / `analytics_list_tx_plans({organization_id})` | Cupo vigente / historial de planes. El cupo de organización es una **bolsa compartida** de los proyectos sin plan propio | ídem / solo global admin |
+| `analytics_set_tx_plan({organization_id, project_id?, monthly_quota, overage_unit_price?, valid_from})` | **Escribe**: cierra el plan vigente del ámbito y abre otro; `valid_from` posterior al último plan | solo global admin |
+| `analytics_end_tx_plan({plan_id, valid_to})` | **Escribe**: termina un plan vigente | solo global admin |
+| `analytics_close_tx_month({month, project_id?})` | **Escribe**: congela un mes ya terminado (sin `project_id`, todos los proyectos); idempotente | solo global admin |
+| `analytics_reopen_tx_month({project_id, month, reason})` | **Escribe**: borra el snapshot; `reason` obligatorio y auditado | solo global admin |
+
+Las cuatro escrituras (`set_tx_plan`, `end_tx_plan`, `close_tx_month`, `reopen_tx_month`) tocan facturación: úsalas
+solo con orden explícita de un humano. Las dos de resumen (`get_org_tx_summary`, `get_project_tx_summary`) son legado
+y su descripción apunta a `get_project_tx_usage` / `list_tx_usage_all`.
 
 ### 4.10 Config legacy de campos (`analytics_set_field_config`) — no la uses
 
@@ -1873,7 +1913,7 @@ Claves que llegaron para reproducir tableros hechos a mano (HTML) con el motor d
 
 - `style.max_rows` (1..500): la tabla dibuja solo las primeras N filas **después** de ordenar (`sort_by`), p. ej. «las 14 alertas más antiguas». No hay «ver todas»: si hace falta el resto, otra tabla o el drill.
 - `interactions.emit:false` en una tabla cuyas columnas tienen slicer (incluso oculto): sin esto, un clic en la celda filtra el tablero en vez de abrir el registro.
-- `map`: `style.basemap:"co-departments"` (contorno de Colombia en el bundle, sin tiles), `query.value` (un número por punto, para colorear con `thresholds`), `query.record_columns` (los valores de la respuesta en los puntos de UNA respuesta, para `detail_panel` `record`) y `style.stroke_when` (borde en los puntos que cumplen, p. ej. abiertas).
+- `map`: `style.basemap:"co-departments"` (contorno de Colombia en el bundle, sin tiles), `query.value` (un número por punto, para colorear con `thresholds`), `query.record_columns` (los valores de la respuesta en los puntos de UNA respuesta, para `detail_panel` `record`) y `style.stroke_when` (borde en los puntos que cumplen, p. ej. abiertas). **Carga diferida (#17915):** en `geo` con `record_columns`, `query.record_load:"lazy"` saca los registros del sobre del mapa y el panel los pide al abrir el punto (en vivo, por el mismo RPC); `query.record_eager_columns` (1..3 claves de `record_columns`) deja esas en el sobre, y si usas `style.stroke_when` su `field` tiene que estar en `record_eager_columns` o la spec es `invalid_spec`. Default `"eager"` (como siempre). Fuente: descripción de `analytics_get_spec_format` en `analytics-dynamo` `main`.
 - **`query.place {field_key, catalog:"co-municipios"}` (541): fuente de coordenadas de respaldo.** Una respuesta sin lat/lng en `field_key` se dibuja en la cabecera del municipio que dice ese campo («Municipio/ Departamento/ País» o código DIVIPOLA; 1.122 municipios DANE). El dato capturado gana. Un homónimo sin departamento («Rionegro») o un texto desconocido no dibuja punto: si el form trae el municipio sin departamento, sumale el departamento en el texto o en el recurso. Usalo cuando el form tiene el municipio pero nadie captura GPS.
 
 **Barra de filtros**

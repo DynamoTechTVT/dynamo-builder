@@ -118,7 +118,7 @@ escribe en el proyecto equivocado. `ops_replica_mode_*` y las tools `auth_*` sol
 | Configuración del planner | `ops_planner_config_get`, `ops_planner_config_set`, `ops_status_semantics_set` | get: miembro · set: PA | `excluded_words` **reemplaza** la lista: mandá la unión |
 | Campos y catálogos | `ops_custom_field_upsert`, `ops_custom_field_archive`, `ops_taxonomy_list`, `ops_taxonomy_upsert`, `ops_taxonomy_archive` | PA | `value_type` (`catalog`/`text`/`number`) es **inmutable** una vez creado |
 | Etapas | `ops_stage_list`, `ops_stage_upsert`, `ops_stage_archive` | list: miembro · resto: PA | Renombrar es seguro (todo se ancla por id) |
-| Alta desde plantilla | `ops_project_config_copy`, `ops_sprint_series_add` (las épicas no: las épicas las crea un humano en la UI; por MCP solo se renombran con id) | PA (copy: de los dos) | `ops_project_config_copy` tiene `dry_run` **default false**: pasá `true` primero |
+| Alta desde plantilla | `ops_project_config_copy`, `ops_sprint_series_add` (las épicas no: las épicas las crea un humano en la UI; por MCP solo se renombran con id, y su `id` sale de `ops_epic_list`) | PA (copy: de los dos) | `ops_project_config_copy` tiene `dry_run` **default false**: pasá `true` primero |
 | Modo réplica | `ops_replica_mode_get`, `ops_replica_mode_set` | get: miembro · set: **GA** | **Irreversible.** `dry_run` default **true** |
 | Réplica | `ops_sync_rule_add/update/list/preview/resync`, `ops_sync_runs`, `ops_sync_rule_revisions`, `ops_sync_link_list`, `ops_sync_engine_switch` | **GA** para todo lo `kind: "replica"`; runs/revisions también PA del origen | Una regla `replica` nace **inactiva** (borrador) |
 | Publicación | `ops_client_publish`, `ops_client_unpublish`, `ops_client_publication_get`, `ops_client_publication_list` | PA (+ write) | `ops_client_publish` tiene `dry_run` **default false**: pasá `true` primero |
@@ -321,6 +321,9 @@ ops_planner_config_set({ project_id: "<CLIENTE_UUID>", excluded_words: ["<existe
 1. Pedile a un humano que cree la épica destino **antes**, en la UI (Configuración del proyecto; el motor nunca crea épicas
    en un destino en modo réplica): las épicas las crea un humano en la UI; por MCP solo se renombran con id. `ops_epic_upsert` sin `id` rechaza la llamada (ops-mcp 3.82.0).
    Verificá que existe con `ops_list({ project: "<CLIENTE_UUID>", epica: "Plan de trabajo" })` y anotá su id → `<EPICA_DESTINO_ID>`.
+   El `id` también sale de `ops_epic_list({ project_id: "<CLIENTE_UUID>", include_archived?: true })` (solo lectura, cualquier miembro;
+   devuelve `{id, name, archived, project_id}`; lo trae ops-mcp 3.84.0, QA: el gateway PROD estaba en 3.83.0 al 2026-11-13, sin la tool).
+   Una épica archivada se reactiva con `ops_epic_archive({ id, archived: false })`, no con `ops_epic_upsert`.
 2. Preflight: `ops_replica_mode_set({ project_id: "<CLIENTE_UUID>", dry_run: true })` →
    debe dar `item_count: 0`, `factory_project: false`, `conflicts: []`.
 3. Activar: `ops_replica_mode_set({ project_id: "<CLIENTE_UUID>", dry_run: false })` → `{ applied: true }`.
@@ -474,6 +477,9 @@ invitación de usuarios del cliente, y el paso a PROD.
 | `409 REPLICA_MODE_PREFLIGHT` | Proyecto de fábrica, origen de otra réplica, mirror, intake o regla sin épica destino | Resolvé el conflicto que lista el reporte |
 | `409 REPLICA_MODE_REQUIRED` al activar la regla | El destino no está en modo réplica | Paso 8 antes del 9 |
 | `REPLICA_MODE_TARGET_EPICA_REQUIRED` | La regla no tiene `target_epica` | Creá la épica destino y pasala |
+| `422 EPICA_NOT_FOUND` al crear o mover un ítem (`ops_add`/`ops_update`, intake, sync) | La épica por nombre no existe en ESE proyecto: ningún camino de escritura crea épicas | El mensaje lista las épicas activas; pedile a un humano que la cree en la UI (Configuración del proyecto) o usá una de la lista |
+| `422 EPICA_ARCHIVED` | La épica está archivada: no admite ítems nuevos ni movimientos (un ítem que ya vive ahí puede mandar su mismo nombre sin que cuente como movimiento) | Reactivala con `ops_epic_archive({ id, archived: false })` (id por `ops_epic_list({ include_archived: true })`) |
+| `409 EPICA_DUPLICATE` al renombrar con `ops_epic_upsert` | Ya existe una épica con ese nombre en el proyecto (el mensaje avisa si la existente está archivada) | Elegí otro nombre o reactivá la existente |
 | `REPLICA_VERSION_CONFLICT` | Alguien cambió la regla después de tu lectura | Releé con `ops_sync_rule_list` y reintentá con el `expected_version` nuevo |
 | `... requiere ser administrador de ESE proyecto (project-admin)` | Sos miembro, no PA | Pedí PA a un GA |
 | `[ops] <tool>: solo un global-admin ... una réplica` | La réplica es de GA | Pedíselo a un GA |

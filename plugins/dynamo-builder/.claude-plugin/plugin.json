@@ -1,6 +1,6 @@
 {
   "name": "dynamo-builder",
-  "version": "0.10.8",
+  "version": "0.11.0",
   "description": "Suite de playbooks cross-cliente para construir y operar sobre el ecosistema Dynamo vía sus tools MCP, auditados contra PROD el 2026-10-12. Incluye client-onboarding (alta de organización, proyecto, apps, personas y accesos vía auth_*), forms-builder (formularios en DynamoForms: 27 tipos, tareas, cascadas, reglas programadas, notificaciones y M2M), xlsform-translator (XLSForms ODK/KoBo/Smap/KontrolID a DynamoForms, con script de lote), forms-legacy-migration (carga de datos legados a DynamoForms), analytics-builder (dashboards vía analytics_*, incluida la fuente de tareas), forms-pdf-builder (PDF personalizado de un formulario), ops-planner-builder (plan de trabajo de un cliente en el planner de Ops) y bugs-agent (documentar skills y reportar bugs al DynamoSupport). Provee /client-onboarding, /forms-builder, /xlsform-translator, /forms-legacy-migration, /analytics-builder, /forms-pdf-builder, /ops-planner-builder y /bugs-agent.",
   "author": {
     "name": "Daniel Velez"

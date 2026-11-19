@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 29 field types in production, the 4 intake typologies, shared resources, task templates and tasks (and how Analytics reads them), PK and activation modes, custom notifications (create, update, delete), PDF templates, attachments, consent, roles and form access, cross-form cascades, scheduled rules (the "automatic forms" M1 engine), blocking rules, conditional display, repeaters, offline, and machine-to-machine loading (dyn_mt_ tokens, Entra client_credentials, idempotency_key, client_local_id, skip_notifications). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; organization, project and user setup comes first through the client-onboarding skill. Reference forms-mcp 1.53.3. XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 29 field types in production, the 4 intake typologies, shared resources, task templates and tasks (and how Analytics reads them), PK and activation modes, custom notifications (create, update, delete), PDF templates, attachments, consent, roles and form access, cross-form cascades, scheduled rules (the "automatic forms" M1 engine), blocking rules, conditional display, repeaters, offline, and machine-to-machine loading (dyn_mt_ tokens, Entra client_credentials, idempotency_key, client_local_id, skip_notifications). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; organization, project and user setup comes first through the client-onboarding skill. Reference forms-mcp 1.53.63 (PROD) / 1.53.69 (QA), updated 2026-11-18. XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -25,6 +25,25 @@ parámetros de las tools) y contra el código de `forms-dynamo`; el resumen est�
 de Analytics, Auth, Ops y del resto de los repos NO se re-verificó el 2026-10-22**: sigue como en la
 auditoría del 2026-10-12 (`analytics-mcp` 0.73.0, `auth-mcp` 1.11.0; `analytics-dynamo` main `91c298f1`,
 `mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e`, `auth-dynamo` main `ef528e6`).
+
+**Actualización 2026-11-18 (auditoría de fábrica S14/S15).** Versiones verificadas en los lockfiles de `mcp-dynamo`
+(`package-lock.json`): el gateway PROD (`main`) sirve `forms-mcp` **1.53.63** y el gateway QA (`qa`), **1.53.69**; el
+último publicado en el registro del paquete era 1.53.71. `package.json` de `forms-dynamo/mcp` no sirve de referencia
+(dice 1.53.0: las versiones las sube el CI al publicar). Lo agregado desde 1.53.3, con la sección donde está
+aplicado (versión mínima medida por diff de tarballs publicados, con la última versión donde NO estaba):
+- `forms_get_attachment_link_ttl`, `forms_set_attachment_link_ttl`, `forms_get_org_attachment_link_ttl`,
+  `forms_set_org_attachment_link_ttl` (vigencia de links de adjuntos; presentes ya en 1.53.40): §4.6.
+- `forms_backfill_qr` y `forms_export_qr` (QR en lote; presentes ya en 1.53.40): §3.13.
+- `forms_submit_incidents` con columnas de subida y red (`uploadPhase`, `fileSizeBucket`, `fileKind`, `networkType`,
+  `networkEffective`, `online`; presentes en 1.53.41, ausentes en 1.53.40): §4.6.
+- `scan_filter_warnings` en `forms_create_form`/`forms_update_form` (presente en 1.53.45): §3.13.
+- `repeaterSummary` y `REPEATER_SUMMARY_INVALID` (presentes en 1.53.60, ausentes en 1.53.58): §3.14.
+- `calculation.operation: "timediff_previous"` (§3.8), `reject_message` de las cascadas (§4.12) y
+  `DATE_FORMAT_INVALID` (§3.10): presentes en 1.53.63, ausentes en 1.53.60.
+- `{{variable|fecha_larga}}` en notificaciones (presente en 1.53.65, ausente en 1.53.63): §4.4.
+- `warnings` en notificaciones custom y variables `{{campo:<id>}}` (presentes en 1.53.67, ausentes en 1.53.66): §4.4.
+- Rechazos `P0021` y `P0022` de `forms_submit_*` (nota en las descripciones desde 1.53.67): §0 (validación de servidor).
+El conteo de tools de §0 (81) es el de 1.53.3: no se re-contó en el gateway; cuéntalo en tu sesión.
 
 **Actualización 2026-11-03 (ola Sprint 14 C, PROD): `forms-mcp` 1.53.45 y `analytics-mcp` 0.105.19.** El
 resto de la skill se verificó contra 1.53.3; lo que cambió con esa ola y afecta lo que armás está en §3.3
@@ -220,10 +239,22 @@ tiene que hacerlo él mismo:
   **estático** ausente sí se completa desde `schema.content`, y los `info_text` `form_component`/`value` de
   filas nacidas de una cascada (§4.12) sí se recalculan. `[no verificado en vivo]`: probalo en QA antes de
   prometerlo.
-- **NO valida `required` ni `blockingRules`**: ambos son del navegador (y `required`
-  también de la carga masiva, `validate_bulk_upload_row`). Mandá todos los obligatorios y
-  respetá las reglas de bloqueo por tu cuenta. (Verificado en código: el único chequeo SQL
-  de `required` está en `validate_bulk_upload_row`; ninguna RPC de envío lo tiene.)
+- **Validación de servidor de `required` y `blockingRules` (#18053): existe, pero NACE APAGADA.** Un trigger
+  (`trg_validate_form_response_required`) rechaza con **`P0021` `REQUIRED_FIELD_MISSING`** un envío que omite un
+  campo `required` visible (el mensaje lista las etiquetas y, en un repetidor, la fila) y con **`P0022`
+  `BLOCKING_RULE_VIOLATED`** uno que dispara una regla de bloqueo (el mensaje es el de la regla). Cada una tiene su
+  interruptor (`forms_runtime_flags.required_enforcement` y `blocking_rules_enforcement`) y ambos nacen en `false`:
+  con el interruptor apagado el servidor sigue sin validar, así que **tampoco hoy puedes confiar en él**: manda
+  todos los obligatorios y respeta las reglas de bloqueo por tu cuenta. Estado al 2026-11-17 (nota del ticket
+  #18064): los cuatro flags de enforcement (`required`, `blocking_rules`, `pattern`, `option`) estaban apagados en
+  PROD y el encendido es una decisión pendiente de Daniel; consulta el estado real antes de asumir. Con el
+  interruptor encendido: respeta ocultos y condicionales, es solo-hacia-adelante (en UPDATE cuentan solo los
+  required cuyo valor cambió), y **exime** las cargas con `skip_notifications` (M2M) y la carga masiva, las cascadas,
+  las reglas programadas y el auto-completado. Tipos que valida como required: text, textarea, number, date, time,
+  select, radio, checkbox y shared_resource. Por MCP el rechazo llega como error del `forms_submit_*` y no guarda
+  nada. Fuente: migración `20270127100053_forms_required_blocking_enforcement.sql` y nota de las tools
+  (`REQUIRED_BLOCKING_SUBMIT_NOTE`) en `forms-dynamo` `main`; `db/audits/required-blocking-enforcement-2026-11/`
+  mide cuántos envíos existentes violarían cada regla.
 - **SÍ valida**: la forma de `response_data` (objeto), `maxLength` (`P0005`) y `minValue` (`P0008`)
   (§3.1, §3.8), `systemManaged` (§3.9.2), `partitionRules`/`membershipRules` (§3.15), la versión del
   schema si mandás `form_version` (`P0004`) y aplica `clearWhenHidden` (§3.9.1). Detrás de kill-switches
@@ -951,6 +982,14 @@ aplica. `minValue` (solo `number`) también se valida en el servidor (`P0008`); 
 
 ### 3.2 Selección
 
+**Autoselección (renderer, #15226, #15279) [verificado en `FormRenderer.tsx` y `autoSelectVisibility.ts`, `forms-dynamo` `main`].**
+Si un campo con opciones queda con **exactamente 1 opción disponible**, el formulario la pre-selecciona solo.
+Aplica a `select`/`radio` (opciones estáticas o `dataSource`, incluso de recurso compartido y con filtros dinámicos
+que reducen a 1) y a cualquier otro tipo con `dataSource` propio o heredado; vale también para un campo oculto por
+`hidden` estático (select oculto que se llena por QR). **No** aplica a: un `checkbox` (nunca se autoselecciona, aunque
+tenga 1 opción: no marcar es información), un campo o fila de repetidor oculto por `conditionalDisplay` propio o del
+grupo, ni a `role`/`user` (prefiltros). Es del renderer: un envío por MCP no autoselecciona nada, manda el valor.
+
 **`radio`** — Opción Única. Opciones estáticas (`options: [{label, value}]`). En la
 práctica también soporta `dataSource` (ver "Camino B" en §4.1) aunque el toolbar
 lo agrupa bajo "opciones estáticas".
@@ -1069,6 +1108,12 @@ escribe una traza aparte en `biometric_audit` (que, según el DDL, **sí** se bo
 form: §0).
 
 ### 3.5 Texto informativo y gate de interacción
+
+**Variable `{{<placeholder>|fecha}}` en `dynamicContent.template` (#15489) [verificado en los vectores de
+`shared/derivedFields/__fixtures__/info-text-dynamic-content-vectors.json`].** Con el sufijo `|fecha`, un placeholder
+que viene de un campo `date` se muestra con el `dateFormat` de ese campo (`DD/MM/YYYY` o `MM/DD/YYYY`); si el campo no
+trae `dateFormat` sale tal cual (identidad), y con valor ausente sale «Sin datos». Sin el sufijo el placeholder sale
+como siempre. Es el sufijo de los `info_text` dinámicos; el de las notificaciones es `|fecha_larga` (§4.4).
 
 **`info_text`** — no recibe input. `content` estático o `dynamicContent` (ver
 §4.1 para el shape completo de `dynamicContent.dataSources[]`). Elegible como
@@ -1317,7 +1362,7 @@ resultado hay que corregir los `operands` (los campos de origen), nunca el
   }
 }
 ```
-`operation`: `add | subtract | multiply | divide | datediff | timediff`.
+`operation`: `add | subtract | multiply | divide | datediff | timediff`, más `timediff_previous` (abajo).
 `operands[].type`: `static` (con `value`) o `field` (con `fieldId`). Para
 `datediff` cada `value` estático es una fecha ISO `YYYY-MM-DD`; para `timediff`,
 `HH:MM` 24h. `diffUnit` (`days | hours | minutes`, default `days`/`hours` según
@@ -1326,6 +1371,16 @@ operación) fija la unidad del resultado de `datediff`/`timediff`.
 `a = fecha límite` y `b = fecha de cierre`, un cierre 1 día tarde da `1`. En
 `datediff`/`timediff`, si un operando está vacío el resultado queda `""` (no `0`); solo
 aceptan `YYYY-MM-DD` y `HH:MM` (sin segundos).
+**`timediff_previous` (#17297, forms-mcp ≥1.53.63): tiempo desde la respuesta anterior.**
+`calculation: { operation: "timediff_previous", operands: [ {type:"field", fieldId:<hora FIN, se lee de la respuesta
+ANTERIOR>}, {type:"field", fieldId:<hora INICIO de ESTA respuesta>} ], previous: { dateFieldId:<campo date>,
+partitionBy: [{fieldId} | {source:"submitter"}] (1 a 3 claves de «misma persona») }, diffUnit: "minutes" (default) |
+"hours", decimalPlaces? }`. Los dos operandos son campos `time` y la fecha un campo `date`, todo fuera de
+repetidores, y ningún otro derivado puede usarlo como entrada. Lo calcula **solo el servidor** al guardar: inicio de
+esta − fin de la respuesta activa anterior del mismo form con la misma fecha y claves (la de mayor fin ≤ inicio), y
+`""` si no hay (primera del día, clave vacía o solapamiento). Se recalcula en las posteriores si llega una desordenada,
+se edita una hora fin o se desactiva/borra una anterior; agregarlo a un form con respuestas no rellena las ya
+guardadas. Fuente: descripción de `forms_create_form` en `forms-dynamo` `main`.
 `displayFormat: 'currency'` reusa el `currencyConfig` del mismo componente para
 mostrar el resultado formateado (el storage siempre queda crudo/canónico).
 
@@ -1543,7 +1598,9 @@ motor.
 
 ### 3.10 Fecha y hora
 
-**`date`** — con `dateFormat`: `YYYY-MM-DD | DD/MM/YYYY | MM/DD/YYYY`.
+**`date`** — con `dateFormat`: `YYYY-MM-DD | DD/MM/YYYY | MM/DD/YYYY` (ausente = `YYYY-MM-DD`). Cualquier otro valor
+lo rechaza `forms_create_form`/`forms_update_form` con **`DATE_FORMAT_INVALID`** (#17394, forms-mcp ≥1.53.63) antes de
+escribir.
 ```json
 { "id": "comp-fecha-visita", "type": "date", "label": "Fecha de la visita", "required": true, "dateFormat": "DD/MM/YYYY" }
 ```
@@ -1779,6 +1836,21 @@ no los hardcodees.
 
 Ninguna clave hermana entra al `column_mapping` de un recurso ni se pivotea en Fabric. Un código
 **capturado** no tiene PNG ni «Etiqueta»: solo los generados.
+
+**`scan_filter_warnings` (#14231, forms-mcp ≥1.53.45).** `forms_create_form`/`forms_update_form` **no rechazan** un
+filtro dependiente de un lector que apunta al `matchField` en vez del `idField`: guardan igual y la respuesta trae
+`scan_filter_warnings: [{component_id, rule, path, message}]` (la clave solo aparece si hay avisos). Léela: ese filtro
+da cero filas.
+
+**Tools de QR en lote (forms-mcp ≥1.53.40; verificadas en `forms-dynamo` `main`).**
+`forms_backfill_qr({form_id, field_id?, dry_run?})` genera el QR maestro que falta en los registros **activos** de un
+form (campo `qr` en modo `generate` con `masterSource` `"generate"` o ausente, fuera de repetidores). Solo admin del
+proyecto o global (si no, `42501`); idempotente; nunca toca un token existente ni registros inactivos; procesa hasta
+5.000 registros por llamada (repite mientras `remaining > 0`); **`dry_run` es `true` por defecto** (solo cuenta): pasa
+`dry_run:false` para escribir. El PNG lo adjunta el barrido del servidor en ~1–2 min. `forms_export_qr({form_id,
+field_id?, format:"zip"|"pdf"|"both", name_field_id?})` descarga los QR de los registros activos que ves (RLS): ZIP de
+PNG nombrados por la PK y/o PDF A4 con 12 QR por página; devuelve URL firmadas de 15 minutos; más de 5.000 registros →
+`QR_EXPORT_TOO_LARGE`, ninguno con QR → `QR_EXPORT_EMPTY` (corre antes `forms_backfill_qr`).
 
 **Consumidores de un lector (`dependsOn` a un `qr`/`barcode` en `read`) filtran por la columna del `idField`.** El motor resuelve el `dependsOn` con `<id>__match_id` (el `idField`), nunca con el código escaneado (`resolveScanAwareDependValue`, `src/utils/scanFieldKeys.ts`). Un `dataSource.dynamicFilter`, `filters[]` dinámico o `dynamicContent.dataSources[].dynamicFilter` que filtra por la columna del `matchField` (cuando ≠ `idField`) da cero filas: el select oculto no se autoselecciona, no viaja en el envío y la tarea que lo hereda nace vacía, online y offline. Caso real: EGM Marcación `3a774833` hasta v21 (#14231, corregido en v22); auditoría del patrón: #14258.
 
@@ -2148,6 +2220,15 @@ largo, y el servidor cuenta las instancias como el **máximo** largo entre los a
 la carga masiva. `[no verificado en vivo]`: el tope sale
 del código; rendimiento y PDF con un repetidor de más de 20 instancias no se midieron.
 Los campos `image_*`/`file_*`/`signature` dentro de un repetidor no se pueden diligenciar por MCP (§4.6).
+
+**Vista resumen de un repetidor: `group.repeaterSummary` (#14957, forms-mcp ≥1.53.60).** En un grupo con
+`isRepeater: true`: `repeaterSummary: { enabled: boolean, columns?: string[] }`. Es solo presentación del renderer (no
+cambia `response_data`). `columns` son ids de componentes del **mismo grupo**, sin repetir, de **2 a 5** (o ninguno: usa
+los primeros 3); tipos permitidos: text, textarea, auto_id, age, select, radio, checkbox, number, currency, date, time,
+email, phone, calculation, conditional, qr, barcode (multimedia, ubicación, enlaces y usuario/rol no). Se valida aunque
+`enabled` sea `false`. `forms_create_form`/`forms_update_form` rechazan con **`REPEATER_SUMMARY_INVALID`** (lista cada
+problema) un `repeaterSummary` que no sea objeto con `enabled` booleano, en un grupo que no es repetidor, o con
+columnas inválidas. Fuente: `validateRepeaterSummary` en `shared/derivedFields/schemaValidation.ts`.
 
 ### 3.15 `schema.layout` — el orden visual, que NO sale de `components[]`
 
@@ -2744,6 +2825,19 @@ forms_create_custom_notification({
   ILIKE (`%` y `_` son comodines); los cuatro comparadores numéricos exigen un número. Cada `field_id` tiene
   que existir en el schema vigente y estar fuera de un repetidor; si después borrás el campo, la condición
   queda muda sin error.
+- **Variables de campo en `subject`, `body_content` y `pdf_filename_template`:** si la etiqueta se repite
+  (p. ej. tras «Duplicar grupo»), `{{<etiqueta>}}` trae los valores respondidos unidos con ` / `. Para
+  apuntar a un campo concreto usá `{{campo:<component_id>}}` o `{{<grupo>/<etiqueta>}}` (adjuntos: sufijo
+  `_link`). La respuesta de éxito trae `warnings` (no bloquea; la clave se omite si no hay avisos). Formas,
+  regla y contrato completos: skill `forms-dynamo:automatizacion-forms` § Notificaciones custom y webhooks.
+- **`warnings` (forms-mcp ≥1.53.67):** `[{ variable, motivo: "ambigua"|"estandar"|"reservada", campos: [{id, label,
+  grupo}], sugerencia: ["{{…}}"] }]`. Salta si `subject`, `body_content` o `pdf_filename_template` usan una variable
+  que varios campos comparten o que coincide con una variable estándar/reservada. **No bloquea** la escritura. En
+  `forms_update_custom_notification` se calcula solo si mandas alguno de esos tres campos. Léelo siempre tras
+  crear o editar una notificación: el correo sale igual y con la variable equivocada.
+- **Fechas legibles `{{<variable>|fecha_larga}}` (forms-mcp ≥1.53.65):** convierte una fecha ISO (AAAA-MM-DD) en
+  «sábado 14 de noviembre» (minúsculas, sin año); cualquier otro valor sale igual que `{{<variable>}}`. Es opt-in:
+  sin el sufijo la variable sale como antes.
 
 `forms_delete_custom_notification({ notification_id, expected_name, force? })` — borrado físico e
 irreversible. `expected_name` es el nombre EXACTO (leelo con `forms_list_custom_notifications`). Si alguna
@@ -3004,10 +3098,31 @@ o un link redimido— falla con `ATTACHMENT_UPLOAD_UNPROVEN` (`42501`) y aborta 
 tools `forms_begin/finish_attachment_upload` cumplen; un cliente M2M propio que sube el blob por otra vía,
 o que re-registra blobs de antes del ledger, no (§4.14).
 
+**Vigencia (TTL) de los links públicos de adjuntos (forms-mcp ≥1.53.40; descripciones de las tools en `forms-dynamo` `main`).**
+El link `/public/attachment/<token>` (correo `{{<campo>_link}}` e ícono del adjunto en el PDF) usa UN token por adjunto,
+y su vigencia por defecto son **30 días**. Jerarquía: valor del **proyecto** (aunque sea menor) > valor de la
+**organización** > 30 días.
+- `forms_get_attachment_link_ttl({project_id})`: vigencia efectiva `{ttl_days, source: "project"|"organization"|"default",
+  is_default, project_ttl_days, organization_ttl_days, updated_at}`. Gate: admin del proyecto o global admin.
+- `forms_set_attachment_link_ttl({project_id, ttl_days})`: 1..1096 días; `ttl_days: null` borra el valor propio y el
+  proyecto vuelve a heredar. Mismo gate. Fuera de rango: `22023`; sin permiso o proyecto inexistente: `42501` (mismo error).
+- `forms_get_org_attachment_link_ttl({organization_id})` y `forms_set_org_attachment_link_ttl({organization_id,
+  ttl_days})`: nivel organización (`overridden_projects` = cuántos proyectos tienen valor propio y no la siguen).
+  **Solo global admin**: ser admin de todos los proyectos de la organización no alcanza.
+- Aplica desde el **siguiente** envío o render. **NO acorta** links ya entregados (el minteo usa el mayor entre el
+  vencimiento actual y el nuevo): para cortar uno ya entregado usa `forms_revoke_attachment_tokens` (irreversible
+  para los links entregados). Los PDFs generados antes de que el PDF imprimiera el token conservan su link SAS de ~7
+  días. La UI equivalente está en Dynamo Auth (global admin). Falta un ejemplo verificado en QA con una organización
+  sintética: pruébalo antes de prometerle una vigencia a un cliente.
+
 **Diagnóstico de envíos y adjuntos (lecturas):** `forms_submit_incidents({ project_id | form_id, from?, to?,
 class?, stage?, limit? })` une lo que reporta el navegador, lo que rechaza el servidor y lo que rechaza el MCP
 para cada envío fallido (pese al nombre, no escribe; nunca devuelve datos ni PII; la ingesta tarda 1–5 min;
-ventana máxima 90 días). `forms_orphan_attachments({ form_id, … })` muestra adjuntos que el janitor diario
+ventana máxima 90 días; forms-mcp ≥1.53.41 suma las columnas `uploadPhase` (`sas` pedido del SAS, `put` PUT al
+blob, `link` enlace post-guardado), `fileSizeBucket` (`lt1mb|1to5mb|5to20mb|gt20mb`), `fileKind`, `networkType`,
+`networkEffective` y `online` —solo las trae el navegador; `networkType`/`networkEffective` son best-effort y salen
+`unknown` en iOS/Safari—. En `main` además `cascadeRuleId` (la regla de cascada que rechazó; únelo con
+`forms_list_cascade_rules`) y `userId`, que con `source=browser` lo declara el cliente y NO está verificado). `forms_orphan_attachments({ form_id, … })` muestra adjuntos que el janitor diario
 borró sin quedar asociados a una respuesta (hoy, sobre todo la cola offline). Ambas exigen admin del
 proyecto o global.
 
@@ -3341,6 +3456,12 @@ coincidencias.
     `CASCADE_TODAY_ENABLED` apagado se rechaza guardar la regla y también el envío del origen.
   - `target_label_field_id` es recomendado: es el texto del mensaje de rechazo (sin él, mensaje genérico;
     nunca la PK).
+  - **`reject_message`** (forms-mcp ≥1.53.63, #16540; solo reglas `on_match:"reject"`): texto fijo que ve quien envía en
+    lugar del mensaje estándar «No se pudo guardar: la regla «…» rechaza este envío.». Sin interpolación ni datos
+    del envío, 1..200 caracteres, una línea (sin saltos ni caracteres de control); `""` lo borra; con `apply` se
+    rechaza, y si la regla pasa a `apply` el mensaje se borra solo. `{ id, reject_message }` sin más cambia solo el
+    mensaje. Viaja por una RPC aparte (`forms_admin_set_cascade_reject_message`): si la segunda escritura falla, el
+    error dice qué quedó guardado. `forms_list_cascade_rules` lo devuelve (`null` = mensaje estándar).
   - Con `id` (edición parcial), lo que no mandás se conserva y la regla **nunca** se re-habilita sola.
     `{ id, enabled:false }` sin otro campo deshabilita siempre, aunque la config vieja ya no valide. Para
     borrar el filtro hay que mandar `target_filter: {}` (omitirlo no lo borra). Cambiar
