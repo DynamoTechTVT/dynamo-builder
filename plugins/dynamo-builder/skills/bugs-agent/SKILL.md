@@ -26,12 +26,12 @@ lecturas vivas del form por el gateway PROD. Donde algo sale de un plan, de la
 IaC o de un comportamiento que no se pudo medir en el sistema corriendo, está
 marcado como tal.
 
-**Versión de referencia (2026-10-12):** forms-mcp 1.52.14 / analytics-mcp
-0.73.0 / auth-mcp 1.11.0 (gateway PROD), forms-dynamo `main` d3c83444,
-analytics-dynamo `main` 91c298f1, mcp-dynamo `main` 9abc28a, ops-dynamo `main`
-6cde33e (ops-mcp 3.58.0; el gateway lo pinea desde mcp-dynamo 9abc28a, pero la
-versión que sirve PROD hoy no se pudo confirmar en vivo), auth-dynamo `main`
-ef528e6. Lo de §B usa solo forms, ops y el gateway; analytics y auth figuran
+**Versión de referencia (2026-11-18):** gateway PROD (lock de mcp-dynamo `main`
+7dc421e): forms-mcp 1.53.63 / analytics-mcp 0.105.22 / auth-mcp 1.16.3 /
+ops-mcp 3.83.0. QA (mcp-dynamo `qa` bdf526a): forms-mcp 1.53.69 /
+analytics-mcp 0.105.24 / ops-mcp 3.84.0. ops-dynamo `main` 3f6a49d5,
+forms-dynamo `main` d96f8248 (la versión que sirve PROD en vivo no se
+confirmó). Lo de §B usa solo forms, ops y el gateway; analytics y auth figuran
 para que la referencia sea la misma en toda la suite.
 
 ---
@@ -85,7 +85,7 @@ aparte que se edita por su cuenta.
 ```yaml
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 27 field types in production, the 4 intake typologies, ... Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; ... XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 29 field types in production, the 4 intake typologies, ... Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; ... XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
 ---
 ```
 
@@ -129,7 +129,7 @@ Mirá cómo lo hace `forms-builder` en su apertura (antes del inventario de tool
 1. **Una línea de qué es y para quién** — "playbook GENERAL, cross-cliente,
    para un agente **sin ningún contexto previo** de este repo".
 2. **Cómo cargar las tools**, literal y copiable:
-   `ToolSearch({query: "forms_", max_results: 80})` (con 40 se cortan). Una
+   `ToolSearch({query: "forms_", max_results: 100})` (con 40 se cortan). Una
    skill que asume que las tools ya están cargadas falla con
    `InputValidationError` en la primera llamada y el agente no sabe por qué.
 3. **Chequeo de identidad/entorno antes de escribir nada** —
@@ -271,23 +271,23 @@ no sirven:
 - **Opcionales de lectura de ops (3)**: `ops_sprints` (sin parámetros; lista los
   sprints de todos los proyectos, con `is_active`), `ops_factory_summary`
   (`running`/`queued`/`blocked` de AI Factory) y `ops_status_history` (quién
-  movió qué status y cuándo). Están en el manifiesto de `mcp-dynamo` `main`; si
-  tu sesión no las lista, PROD (o el catálogo cacheado de tu cliente) va detrás
-  de `main`: usá `ops_factory_diagnose` y `ops_notes`.
+  movió qué status y cuándo). Están en PROD (ops-mcp 3.83.0); si tu sesión no
+  las lista, es el catálogo cacheado de tu cliente: reiniciá o usá
+  `ops_factory_diagnose` y `ops_notes`.
 - **Existen y NO son de este playbook (4)**: `ops_attachments` (otra tabla,
   ver gaps) y `forms_create_custom_notification` /
   `forms_update_custom_notification` / `forms_delete_custom_notification`
   (administran el webhook: es infraestructura de Daniel, no se tocan para
   reportar un bug).
 - **Tamaño del namespace** [verificado en `mcp-dynamo` `main`, `manifest.ts`]:
-  el gateway compone **62 tools `ops_*`** y **72 `forms_*`**. PROD puede ir
-  detrás de `main`: la fuente de verdad es lo que devuelve `ToolSearch`.
+  el gateway compone **64 tools `ops_*`** (65 en `qa`) y **93 `forms_*`**
+  (`compose.test.ts`). La fuente de verdad es lo que devuelve `ToolSearch`.
 
 Cargalas primero. Con estos `max_results` entran enteros los dos namespaces:
 
 ```
-ToolSearch({query: "ops_",   max_results: 70})   // el gateway compone 62 tools ops
-ToolSearch({query: "forms_", max_results: 80})   // 72 tools forms; con 40 se cortan
+ToolSearch({query: "ops_",   max_results: 70})   // el gateway compone 64 tools ops (65 en qa)
+ToolSearch({query: "forms_", max_results: 100})  // 93 tools forms; con 40 o 80 se cortan
 ```
 
 O cargá solo las de este playbook con `select:` y el nombre completo que
@@ -406,10 +406,10 @@ ticket previo.
 | `component_id` | Tipo | Req. | Qué poner |
 |---|---|---|---|
 | `comp-support-01-cliente` | select | ✅ | Cliente/proyecto afectado. Valores: `Accione`, `AI Factory`, `ATEMPI`, `Ditransa`, `Dynamo Support`, `EGM`, `El Gregario`, `ESM`, `JV's management`, `Ops Comerciales`, `QA`, `Strategia`, `TVT Commercial`, `Vigilancia Fisica`, `Zoft Security`. Es el campo que **puede** mover el ticket a otro PROYECTO del board — pero el seed de `ops.intake_field_mappings` solo tiene fila exacta para `AI Factory` y `Ops Comerciales`: **todo lo demás (incluido `ESM`) cae en el catch-all → proyecto AI Factory**. Elegí el cliente real igual: queda en la descripción y es lo que Daniel usa para agregar la fila el día que ese cliente tenga proyecto propio. |
-| `comp-support-02-app` | select (shared resource `5e5e99ab-d995-4cf1-b042-b260f14a899b`, columna `nombre_aplicativo`) | ✅ | `DynamoForms` para un bug de forms. **Define la ÉPICA** (`DynamoForms` → épica `forms`; sin match → épica `support`) **y es el respaldo del `repo`** (`ops_46`: `DynamoForms` → `forms-dynamo`). |
+| `comp-support-02-app` | select (shared resource `5e5e99ab-d995-4cf1-b042-b260f14a899b`, columna `nombre_aplicativo`) | ✅ | `DynamoForms` para un bug de forms. **Define la ÉPICA** (`DynamoForms` → `forms`; sin match → `support`). El intake no crea épicas: si la mapeada no existe o está archivada, cae a `support` y deja `⚠ INTAKE_EPICA_FALLBACK` en la nota; si `support` tampoco es escribible, responde `422` sin crear ticket. Mapa vigente (`ops_121`): DynamoOps→ops, DynamoForms→forms, DynamoAuth→auth, DynamoAnalytics→analytics, DynamoTech→presentation, DynamoMCP→mcp, 'Dynamo PQRS'→pqrs, DynamoLegal→legal. **Y es el respaldo del `repo`** (`ops_46`: `DynamoForms` → `forms-dynamo`). |
 | `comp-support-03-titulo` | text | ✅ | Título. ≤ 300 chars (más largo → `400` del intake). Una línea, sin "no funciona". |
 | `comp-support-04-tipo` | select | ✅ | `Bug` · `GAP` · `Soporte` · `Nueva_funcionalidad` (ojo el guión bajo). **Define `ticket_type` y por lo tanto si despacha.** `Mejora` ya **no existe** en la v17 (un valor fuera de las opciones no clasifica). |
-| `comp-1787949041295` | select **oculto** (mismo shared resource, columna `url_repositorio`, `dynamicFilter` sobre `comp-support-02-app`) | — | URL del repo. Para forms: `https://github.com/DynamoTechTVT/forms-dynamo` [verificado: existe en el maestro]. **Pasalo explícito**: es `hidden` y su filtro dinámico es de UI, no corre en un submit por MCP. Ops lo normaliza a NOMBRE (`repoNameFromFormValue`) y guarda la URL cruda en `links`. Si lo omitís, el mapeo app→repo rellena el campo para las 8 apps sembradas (ops, forms, auth, analytics, mcp, finance — `ops_46`; legal — `ops_51`; `DynamoTech` → `presentation-dynamo` — `ops_57`) — mandalo igual: lo declarado en el form GANA, y para una app sin fila (según las migraciones: `DynamoCRM`, `DynamoAI` y las apps nuevas; la tabla se edita en vivo) el ticket nace sin `repo`. |
+| `comp-1787949041295` | select **oculto** (mismo shared resource, columna `url_repositorio`, `dynamicFilter` sobre `comp-support-02-app`) | — | URL del repo. Para forms: `https://github.com/DynamoTechTVT/forms-dynamo` [verificado: existe en el maestro]. **Pasalo explícito**: es `hidden` y su filtro dinámico es de UI, no corre en un submit por MCP. Ops lo normaliza a NOMBRE (`repoNameFromFormValue`) y guarda la URL cruda en `links`. Si lo omitís, el mapeo app→repo rellena el campo para 8 apps (`ops_46`/`51`/`57`/`92`, tras `ops_121`): DynamoOps, DynamoForms, DynamoAuth, DynamoAnalytics, DynamoMCP, DynamoLegal, `DynamoTech` → `presentation-dynamo` y 'Dynamo PQRS' → `pqrs-dynamo`. DynamoFinance, DynamoCRM y DynamoAI están desactivadas — mandalo igual: lo declarado en el form GANA, y una app sin fila activa (la tabla se edita en vivo) nace sin `repo`. |
 | `comp-support-05-prioridad` | select | ✅ | `P0` · `P1` · `P2`. Llega como *priority hint* a la nota; **no se aplica automáticamente** al campo `priority` del ticket. |
 | `comp-support-06-descripcion` | textarea | ✅ | **El cuerpo entero del reporte.** Ver plantilla en §B.4. El envelope del webhook entero (todos los campos más los links firmados de los adjuntos ya registrados) tiene que pesar **≤ 10 240 bytes**: si no, el intake responde `400` y, tras 3 intentos, la notificación queda `failed` sin ticket. Mantené la descripción en unos pocos KB y mandá los logs largos como adjunto (§B.2.1). |
 | `comp-support-08-solicitante` | radio | ✅ | `Andrés` · `Daniel` · `Julián` · `Samuel` · `Stevens`. |
@@ -575,7 +575,7 @@ nota del ticket)*:
 
 | Tipo en el form | `ticket_type` | `dispatch_mode` derivado | Cadena |
 |---|---|---|---|
-| `Bug` | `bug` | `factory` | `full`: analyst → architect → implementor → tester → reviewer → deployer (6 roles con `OPS_CI_FLOW_LOCAL_FIRST=on`, el valor de PROD según la IaC —no verificado en el contenedor vivo—; 5 sin el flag) |
+| `Bug` | `bug` | `factory` | `full`: analyst → architect → implementor → tester → reviewer → deployer → qa-tester (7 roles con `OPS_CI_FLOW_LOCAL_FIRST=on` y `OPS_CI_SPLIT_DEPLOYER=on`, ambos `on` en la IaC de PROD —no verificado en el contenedor vivo—; 6 solo con local-first; 5 sin flags) |
 | `GAP` | `gap` | `factory` | `full` (fila agregada en `ops_53_intake_mapping_gap`) |
 | `Soporte` | `gap` | `factory` | `full` (ADR-0137 eliminó el pipeline `lite`) |
 | `Nueva_funcionalidad` | `feature` | `manual` (no hay `plan_ref` en un intake) | **ninguna** — queda en `backlog` esperando definición humana |
@@ -583,7 +583,7 @@ nota del ticket)*:
 
 El intake nunca trae `plan_ref`, así que `bug` y `gap` salen siempre en `full`.
 Por `ops_add` (§B.3), un `gap` con `plan_ref` no vacío nace en `execution`
-(implementor → tester [→ reviewer → deployer con local-first]) en vez de
+(implementor → tester [→ reviewer → deployer → qa-tester con local-first + split, que es lo que fija la IaC de PROD]) en vez de
 `full`.
 
 **Si querés que el reporte tenga cadena, el tipo tiene que resolver a `bug` o
@@ -638,7 +638,10 @@ sigue. Después de enviar:
 4. **No aparece, o la notificación no está en `sent`** → el webhook falló.
    Mirá `status`, `attempts`, `error_message` y `provider_response` de la fila
    (y los `logs`): un `401` es token distinto, un `503` es intake sin token, un
-   `400` es body > 10 KB o título > 300 chars. Un no-2xx reintenta cada
+   `400` es body > 10 KB o título > 300 chars, un `422` (code
+   `EPICA_NOT_FOUND`/`EPICA_ARCHIVED`) es que ni la épica mapeada ni `support`
+   son escribibles: lo resuelve un admin desde la UI de épicas y después se
+   reenvía con `forms_retry_notification`. Un no-2xx reintenta cada
    10 min y queda `failed` al tercer intento. **Avisale a Daniel**: token/infra
    no se resuelve reenviando el form. Cuando lo arreglen, la recuperación es
    `forms_retry_notification({ notification_id: "<id de la fila en forms_list_notifications>", reset_attempts: true })`:
@@ -873,9 +876,11 @@ board).
 - **No inventes la épica ni el proyecto.** Un bug de forms va al proyecto
   `AI Factory`, épica `forms` (la misma que asigna el mapeo del intake para
   `DynamoForms`). El lane `dynamo` de la doctrina es el ruteo de la sesión, no
-  la épica de un bug de forms: `lane` en `ops_add` es alias de `epica`. Con un
-  token OAuth o de máquina, una épica que no existe **se crea sin aviso**:
-  revisá el nombre antes. Si hay duda genuina entre dos productos, bloqueá y
+  la épica de un bug de forms: `lane` en `ops_add` es alias de `epica`. Ninguna
+  tool crea épicas (#17495, `ops_120`): `ops_add`/`ops_update` con una épica
+  inexistente o archivada fallan con `422` `EPICA_NOT_FOUND`/`EPICA_ARCHIVED`,
+  sea cual sea el token. Las épicas solo se crean desde la UI: revisá el
+  nombre exacto, que distingue mayúsculas. Si hay duda genuina entre dos productos, bloqueá y
   preguntá.
 - **Un reporte duplicado es peor que ninguno.** Antes de crear, buscá con
   filtros que acoten (`ops_list({ project: "AI Factory", epica: "forms", status: "backlog" })`):
@@ -935,9 +940,8 @@ board).
 - **Mandar `comp-support-07-pasos`** (o cualquier id que no esté en el schema
   vivo) — ese texto se descarta y el reporte llega sin pasos.
 - **Dejar el select oculto de "URL Repositorio" vacío y confiar en el mapeo**
-  — hay red (`ops_46`, `ops_51` y `ops_57` mapean la app al repo) pero solo
-  para 8 apps sembradas; `DynamoCRM`, `DynamoAI` y cualquier app nueva nacen
-  sin `repo` y el analyst se auto-bloquea en el primer paso.
+  — hay red (`ops_46`, `ops_51`, `ops_57` y `ops_92` mapean la app al repo) pero solo
+  para 8 apps; cualquier app sin fila activa nace sin `repo` y el analyst se auto-bloquea en el primer paso.
 - **Marcar `Nueva_funcionalidad` para "que se arregle rápido"**: mapea a
   `feature`, no despacha, y el ticket duerme en `backlog`. (`Mejora` ya no
   existe en el form.)

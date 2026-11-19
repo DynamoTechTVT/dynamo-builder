@@ -46,6 +46,7 @@ DYNAMO_TYPES = (
     "select", "radio", "checkbox", "image_single", "image_multiple", "file_single",
     "file_multiple", "signature", "location", "biometric", "qr", "info_text",
     "calculation", "conditional", "link_required", "auto_id", "user", "role", "age",
+    "barcode", "georeference",
 )
 DISPLAY_OPS = {"equals", "not-equals", "contains", "not-contains", "not-empty", "is-empty",
                "greater-than", "less-than", "all-selected", "not-all-selected"}
@@ -66,11 +67,11 @@ COMPONENT_KEYS = {
     "groupId", "conditionalDisplay", "clearWhenHidden", "systemManaged", "maxFiles", "acceptedFileTypes",
     "minValue", "numberConfig", "currencyConfig", "dataSource", "dynamicContent", "calculation",
     "conditional", "dateFormat", "defaultToNow", "textConfig", "biometricConfig", "qrConfig",
-    "linkRequiredConfig", "autoIdConfig", "age",
+    "linkRequiredConfig", "autoIdConfig", "age", "barcodeConfig", "geoConfig",
 }
 GROUP_KEYS = {"id", "title", "description", "expanded", "startExpanded", "hidden", "hiddenOnMobile",
               "conditionalDisplay", "isRepeater", "repeaterMode", "repeaterCount", "repeaterCountFieldId",
-              "repeaterListCountMode", "repeaterMin", "repeaterMax"}
+              "repeaterListCountMode", "repeaterMin", "repeaterMax", "repeaterSummary"}
 SCHEMA_KEYS = {"components", "groups", "layout", "blockingRules"}
 PENDING = "<pendiente:"
 
@@ -2931,7 +2932,7 @@ def validate_schema(schema):
                 errs.append("%s: clave fuera del contrato '%s'" % (where, k))
         t = c.get("type")
         if t not in DYNAMO_TYPES:
-            errs.append("%s: type '%s' no está entre los 27" % (where, t))
+            errs.append("%s: type '%s' no está entre los 29" % (where, t))
         if not isinstance(c.get("label"), str) or not c["label"]:
             errs.append("%s: label vacío" % where)
         if not isinstance(c.get("required"), bool):

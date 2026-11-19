@@ -22,9 +22,10 @@ bug real que lo motivó. Si algo no calza, leé la cabecera antes de inventar un
 esta skill afirma está verificado contra `forms-dynamo` `origin/main` (`origin/qa` no difiere en esa
 carpeta). Lo que solo existe sin commitear en una máquina está aparte, en §4.3.
 
-**Versión de referencia (2026-10-12):** gateway PROD `forms-mcp 1.52.14` / `analytics-mcp 0.73.0` /
-`auth-mcp 1.11.0`; código en `forms-dynamo` main `d3c83444`, `analytics-dynamo` main `91c298f1`,
-`mcp-dynamo` main `9abc28a`, `ops-dynamo` main `6cde33e` y `auth-dynamo` main `ef528e6`. Las
+**Versión de referencia (2026-11-18):** gateway PROD `forms-mcp 1.53.63` / `analytics-mcp 0.105.22` /
+`auth-mcp 1.16.3` (QA: `forms-mcp 1.53.69` / `analytics-mcp 0.105.24` / `auth-mcp 1.16.3`); código en
+`forms-dynamo` main `d96f8248`, `analytics-dynamo` main `71553bbe`, `mcp-dynamo` main `7dc421e`,
+`ops-dynamo` main `3f6a49d5` y `auth-dynamo` main `1b864bcf`. Las
 migraciones y las firmas de tools que se citan salen de esos commits. Los kill-switches de
 `forms_runtime_flags` nacen apagados y **su estado en PROD no está verificado**: cada vez que aparece
 uno, se dice.
@@ -98,9 +99,10 @@ caminos sobre el mismo form sin anotar cuál cargó qué.**
   escribe sale con **exit 3** si el destino parece PROD y no se le pasa `--confirm-prod-write
   <destination.projectId>` (el valor debe ser **idéntico** al del config). Se considera "no-PROD" solo si
   `destination.environment ∈ {qa, dev, development}` **y** `functionAppBaseUrl` no contiene `prod`;
-  cualquier otro caso cuenta como PROD. `--dry-run` no se bloquea. Lo usan 11 scripts: las etapas que
+  cualquier otro caso cuenta como PROD. `--dry-run` no se bloquea. Lo usan 15 scripts: las etapas que
   escriben (`clone-project`, `wipe`, `load`, `deactivate-legacy-inactive`, `patch-fields`),
-  `widen-maxlength`, `set-repeater-max`, `clone-project-roles` y los 3 backfills. `run.mjs` lo reenvía.
+  `widen-maxlength`, `set-repeater-max`, `clone-project-roles`, los 3 backfills, `backfill-local-attachments`,
+  `add-historico-fields`, `add-select-filters` y `pload`. `run.mjs` lo reenvía.
   Los scripts de **promoción** (`promote-*`, `migrate-*`, `fix-*`) **no** lo tienen: usan su propio
   `--confirm`, así que esa autorización humana es la única barrera.
 - **Nada de `psql`/INSERT directo.** Todo escribe por la API real (`/api/rpc/{name}` y `/api/data` de
@@ -230,8 +232,8 @@ node run.mjs --config configs/<c>.<env>.json --stage extract,transform --only sl
 node run.mjs --config configs/<c>.<env>.json --stage wipe,load --dry-run
 ```
 
-**Reenvío de flags (`lib/stage-flags.mjs`, `run.mjs`):** `run.mjs` reenvía `--only`, `--dry-run` y
-`--confirm-prod-write` **solo a las etapas que los declaran** y avisa en el log cuáles omite.
+**Reenvío de flags (`lib/stage-flags.mjs`, `run.mjs`):** `run.mjs` reenvía `--only`, `--dry-run`,
+`--confirm-prod-write` y `--limit` (solo a `load`) **solo a las etapas que los declaran** y avisa en el log cuáles omite.
 `--only` filtra `extract, transform, wipe, load`; `--dry-run` aplica a `clone-project, wipe, load` (las
 demás no escriben en el destino y corren igual); `--confirm-prod-write` llega a `clone-project, wipe,
 load`. **Ojo:** con `--only`, `fetch-schemas` y `clone-project` corren **completos**.
@@ -245,7 +247,7 @@ load`. **Ojo:** con `--only`, `fetch-schemas` y `clone-project` corren **complet
 | `widen-maxlength.mjs` | Mide el largo máximo real por componente en el silver y sube `maxLength` (escalera 20…20000) con `forms_admin_update_form`. Evita el rechazo `FIELD_MAX_LENGTH_EXCEEDED` (P0005). | `--config` `--only` `--apply` `--confirm-prod-write` | con `--apply` | sí |
 | `set-repeater-max.mjs` | Sube `repeaterMax` de un grupo del form destino. | `--config` `--form` `--group` `--max` `--apply` `--confirm-prod-write` | con `--apply` | sí |
 | `wipe.mjs` | Lista `form_responses` activas con `submitted_offline=true` (OR `_bulk_upload_source` si `wipeAlsoBulkUpload`) y las desactiva con **una** llamada a `forms_admin_deactivate_responses`. Archiva `state/<slug>.json`. **Ver §12.1: no sirve con ≥5.000 filas.** | `--config` `--only` `--reason` `--dry-run` `--confirm-prod-write` | sí | sí |
-| `load.mjs` | `submit_offline_form_response_with_outcome` por registro, con `p_skip_notifications:true` y `p_reactivate_if_inactive:true`; state por `endpoint:legacyKey` (estados `created/reactivated/noop/ok/error`), guardado cada 100. | `--config` `--only` `--dry-run` `--reset-state` `--confirm-prod-write` | sí | sí |
+| `load.mjs` | `submit_offline_form_response_with_outcome` por registro, con `p_skip_notifications:true` y `p_reactivate_if_inactive:true` (salvo `reactivateIfInactive:false` en el config, C8, `lib/load-plan.mjs`: no lo envía y un re-run no reactiva bajas); state por `endpoint:legacyKey` (estados `created/reactivated/noop/ok/error`), guardado cada 100. | `--config` `--only` `--dry-run` `--reset-state` `--limit N` (corta después del skip por state) `--confirm-prod-write` | sí | sí |
 | `deactivate-legacy-inactive.mjs` | Lee `legacyStatus.sourceField` del **bronze crudo** y el state de load; desactiva por lotes. | `--config` `--only` `--reason` `--chunk-size` (500) `--dry-run` `--confirm-prod-write` | sí | sí |
 | `patch-fields.mjs` | Re-envía solo `--fields` desde el silver vía `patch_offline_response_data`. Tiene **su propio** state (§12.3). | `--config` `--only` `--fields` (obligatorio) `--client-local-ids` `--dry-run` `--confirm-prod-write` | sí | sí |
 | `verify-parity.mjs` | KID fresco vs destino por `bi_reader`: conteo + muestra campo a campo con el motor real (`lib/parity-compare.mjs`). Reporte a `runs/<runKey>/parity/`. | `--config` `--only` `--sample` (25) | no | — |
@@ -255,6 +257,11 @@ load`. **Ojo:** con `--only`, `fetch-schemas` y `clone-project` corren **complet
 | Script | Qué hace | Flags reales | Notas |
 |---|---|---|---|
 | `clone-project-roles.mjs` | Roles, `user_roles` y `task_templates` desde un `--plan` JSON por `/api/data` `mutate`. Crea lo que falta **y actualiza** las plantillas existentes por título. | `--config` `--plan` `--dry-run` `--confirm-prod-write` | G |
+| `pload.mjs` | Carga paralela con ventana; mismo state que `load.mjs`. **NO** en forms con presencia; rechaza slugs `es`, `es_pasada2`, `opsub`, `opsub_segunda`. | `--config` `--confirm-prod-write` | G |
+| `backfill-local-attachments.mjs` | Sube adjuntos ya descargados del respaldo local. | `--tsv` `--backup` `--concurrency` `--only-field` | G |
+| `add-historico-fields.mjs` | Agrega campos ocultos `comp-mov-fecha`, `comp-mov-hora`, `comp-origen`. | `--offline-forms` `--apply` | G |
+| `add-select-filters.mjs` | Filtros «origen neq Histórico KID» en selects. | `--config` | G |
+| `verify-silver-gate.mjs` | Verifica el silver contra `form.silverGate` (`lib/silver-gate.mjs`). | `--config` | no |
 | `promote-esm-qa-to-prod.mjs` | `delete` / `create` (posicional). Ids a borrar congelados; crea forms y recursos por tiers desde `runs/esm-promote-to-prod/qa-forms-source.json`; `state.json`. | `delete\|create` `--dry-run` `--confirm` | Plantilla, **sin G** |
 | `migrate-esm-responses-qa-to-prod.mjs` | Copia respuestas activas QA→PROD con `selectAllPaged`; `client_local_id = uuidv5("<prodFormId>:<qaResponseId>", NS)`; `data-state/<qaFormId>.json`. | `--dry-run` `--confirm` | Plantilla, **sin G** |
 | `migrate-esm-blobs-qa-to-prod.mjs` | Detecta URLs de blob de QA en `response_data` por forma del valor, las copia a PROD y parchea. `blob-state.json`. | `--dry-run` `--confirm` | Plantilla, **sin G** |
@@ -282,7 +289,7 @@ de ellos hasta que entren por PR a `qa`.
 | `retouch-response-updated-at.mjs` | Re-tocar `updated_at` para que analytics normalice un backfill tardío | No hace falta según el código vigente: un UPDATE ya re-normaliza (§12.5) |
 | Arreglo de **forma de firma** en `lib/backfill-attachment.mjs` | `signature` → string plano, no `{files:[url]}` | **Bug vigente en main** (§11.3, §14) |
 | `clientLocalIdSeedFor` (semilla por form en todos los recálculos) | `verify-parity`, backfills y matcher C respetan `form.clientLocalIdSeed` | Vigente en main: ignoran la semilla por form (§8.1, §14) |
-| Marcador `_BLOQUEADO` en el config, que aborta `load.mjs` | Bloquear una carga a propósito | No existe en main: bloquear un config requiere `paused` o no correr el script |
+| Marcador `_BLOQUEADO` en el config, que aborta `load.mjs` | Bloquear una carga a propósito | No existe en main; para prohibir etapas usá `forbidStages` (p. ej. `["clone-project","wipe"]`: lo validan `run.mjs`, que también rechaza `--stage all`, `wipe.mjs` y `clone-project.mjs`) |
 | Otros scripts sin commitear de reparación puntual (`aplicar-bajas-*`, `fix-firmas-shape-prod.mjs`, `fix-tecnica-vocal-prod.mjs`, `measure-r5-r6.mjs`, …) | Reparaciones de un cliente concreto | No auditados; ignorarlos |
 
 **Pendiente de decisión de Daniel:** commitear (PR a `qa`) o descartar ese trabajo local. Cuando entre,
@@ -299,7 +306,8 @@ esta sección se vacía y §11/§14 se actualizan.
 | `run-paths.mjs`, `endpoint-filename.mjs`, `secrets.mjs` | Infraestructura (`runRoot` falla si faltan `environment`/`projectId`) |
 | `legacy-http-client.mjs` | Cliente KID |
 | `forms-gateway-client.mjs` | M2M + `select` con fallo ruidoso (`POSSIBLE_TRUNCATION`) + **`selectAllPaged`** (vive acá; `backfill-attachment` solo lo reexporta) |
-| `stage-flags.mjs` | Qué flags acepta cada etapa |
+| `stage-flags.mjs` | Qué flags acepta cada etapa; `assertStagesAllowed` (`forbidStages`) |
+| `load-plan.mjs`, `normalize-id.mjs`, `offline-forms.mjs`, `referenced-sets.mjs`, `silver-gate.mjs` | Plan de carga (C8), normalización de ids, forms offline, sets referenciados, gate del silver |
 | `prod-write-guard.mjs` | Guard PROD |
 | `load-success-statuses.mjs` | `SUCCESS_STATUSES` compartido por load y deactivate |
 | `select-ids-to-deactivate.mjs`, `patch-fields-selector.mjs`, `parity-compare.mjs` | Lógica pura de deactivate / patch / verify |
@@ -366,7 +374,7 @@ Las claves que empiezan con `_` (`_readme`, `_note`, …) son documentales: ning
 
 Notas: `environment` + `projectId` son obligatorios (`run-paths.mjs` lanza error si faltan). `environment`
 también decide el host de blob de los backfills: `prod` → `stdynamoformsprod`, **cualquier otro valor** →
-`stdynamoformsqa`. **Ningún secreto en texto plano**: `lib/secrets.mjs` lee con `az keyvault secret show`
+`stdynamoformsqa`. Claves opcionales: `reactivateIfInactive` (`false` = load no manda `p_reactivate_if_inactive`), `forbidStages` (etapas prohibidas) y `form.silverGate` (lo usa `verify-silver-gate.mjs`). **Ningún secreto en texto plano**: `lib/secrets.mjs` lee con `az keyvault secret show`
 en el momento y no lo cachea a disco ni lo loguea.
 
 ### 5.2 `forms[]` — un objeto por form
@@ -770,7 +778,7 @@ filas viejas huérfanas** (darlas de baja y documentar por qué). Hace falta cua
 - **(b)** la carga vieja tiene la **PK lógica en NULL** (§8.4): la reactivación es un UPDATE y la PK solo
   se calcula en INSERT (R3).
 
-Con `p_reactivate_if_inactive=true` (load lo manda siempre), una fila **inactiva** de otra identidad **sí**
+Con `p_reactivate_if_inactive=true` (load lo manda salvo `reactivateIfInactive:false` en el config, C8), una fila **inactiva** de otra identidad **sí**
 se reactiva y se reasigna (migración `20260903180000_offline_response_cross_identity_reactivation`); solo
 una fila **activa** de otro dueño sigue dando 23505.
 
@@ -1383,8 +1391,9 @@ que el negocio llama «formularios automáticos». **No** son las `ops_automatio
 sistema, sin relación con Forms): una regla M1 creada sin `enabled` nace **habilitada**; una automatización
 de ops nace apagada.
 
-El cron `forms-run-schedule-rules-daily` (10:00 UTC) y el de calendario (cada 10 min, reglas
-`weekly`/`once`) evalúan **toda** respuesta viva del form origen que cumpla `source_filter`, sin distinguir
+El cron `forms-run-schedule-rules-daily` (10:00 UTC) y la corrida de cierre
+`forms-run-schedule-rules-closing` (04:30 UTC = 23:30 Bogotá, solo reglas `weekly`/`once`; salta las
+reglas cuyo form destino tiene una notificación custom activa) evalúan **toda** respuesta viva del form origen que cumpla `source_filter`, sin distinguir
 si vino del legado. En reglas `rolling_months`, `rolling_days` y `calendar_month`, la primera corrida
 después de una carga histórica puede crear respuestas nuevas en `action.target_form_id` (por ejemplo,
 cobros) por cada registro migrado, para todas las ocurrencias desde `starts_on` hasta hoy (el caso que el
@@ -1395,6 +1404,13 @@ lookahead_days]` (`catchup_days` vale 0 por defecto), pero también toman los re
 respuestas nacen **con tarea y con notificaciones**, salvo que la fecha de la ocurrencia sea anterior a
 `tasks_from` (con `tasks_from` en NULL, siempre nacen con ambas). `p_skip_notifications` de la carga no las
 cubre: las escribe el motor, no `load.mjs`.
+
+El job de calendario cada 10 min se retiró (migración `20261122000000`). Las reglas con `cadence.on_submit`
+(la migración lo dejó en `true` en toda regla `weekly`/`once` habilitada) se disparan al guardar
+(trigger `zzz_schedule_on_submit`, con cadena de hasta 4 saltos). `load.mjs`/`pload`
+(`p_skip_notifications`) y la carga Excel no lo disparan; una carga por MCP sin `skip_notifications` sí.
+Las ocurrencias de hoy que no se crearon al guardar las recoge la corrida de cierre de las 23:30.
+`forms_list_schedule_runs` filtra por `origin` (`cron`/`manual`/`submit`/`chain`/`closing`).
 
 Antes de cargar: `forms_list_schedule_rules({ project_id })`. Por cada regla cuyo `source_form_id` sea un
 form de la migración, revisá `enabled`, `cadence.type`, `starts_on` y `tasks_from` con quien autoriza.
@@ -1426,7 +1442,7 @@ ocurrencia ya creada existe `forms_void_schedule_occurrence`: leé su descripci�
 | Efectos laterales de cargar | `p_skip_notifications` no apaga cascadas ni reglas programadas, y con consentimiento configurado exige `client_attestation` (§13.1, §13.17, §13.18) | Revisar antes de cargar; verificar tras el canario |
 | Comentario de `lib/field-mapping.mjs` y `_note` de los configs ESM | Dicen que `submit_offline_form_response` no recalcula `calculation`: obsoleto desde 2026-09-19, el servidor lo recalcula (§5.6, §5.8) | Cargar los operandos; ignorar el comentario |
 
-Marcador de config `_BLOQUEADO`, `check-field-coverage`, `retouch-response-updated-at` y los backfills de
+Marcador de config `_BLOQUEADO` (usá `forbidStages`), `check-field-coverage`, `retouch-response-updated-at` y los backfills de
 asistencia/egresos: **no existen en `main`** (§4.3).
 
 ---

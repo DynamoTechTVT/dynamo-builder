@@ -20,7 +20,7 @@ vive en el runbook interno, citado en §8.
 > leelo con `ops_planner_config_get`, `ops_taxonomy_list` o `ops_stage_list`. Si algo de acá
 > contradice a la descripción de la tool, **gana la tool** (`mcp/tools.mjs` de ops-dynamo es el contrato).
 
-Superficie verificada contra ops-dynamo `main` 3.58.x (65 tools en `mcp/tools.mjs`), 2026-10-12.
+Superficie verificada contra ops-dynamo `main` 3.85.0 (68 tools en `mcp/tools.mjs`, 65 sin `ops_token_*`), 2026-11-18. Gateway: PROD ops-mcp 3.83.0 (64 `ops_*`, sin `ops_epic_list`); QA 3.84.0 (65, suma `ops_epic_list`).
 
 ---
 
@@ -119,6 +119,7 @@ escribe en el proyecto equivocado. `ops_replica_mode_*` y las tools `auth_*` sol
 | Campos y catálogos | `ops_custom_field_upsert`, `ops_custom_field_archive`, `ops_taxonomy_list`, `ops_taxonomy_upsert`, `ops_taxonomy_archive` | PA | `value_type` (`catalog`/`text`/`number`) es **inmutable** una vez creado |
 | Etapas | `ops_stage_list`, `ops_stage_upsert`, `ops_stage_archive` | list: miembro · resto: PA | Renombrar es seguro (todo se ancla por id) |
 | Alta desde plantilla | `ops_project_config_copy`, `ops_sprint_series_add` (las épicas no: las épicas las crea un humano en la UI; por MCP solo se renombran con id, y su `id` sale de `ops_epic_list`) | PA (copy: de los dos) | `ops_project_config_copy` tiene `dry_run` **default false**: pasá `true` primero |
+| Épicas y sprints | `ops_epic_list` (cualquier miembro; solo en QA 3.84.0, no en PROD 3.83.0), `ops_epic_upsert` (PA; solo renombra o mueve con `id`, nunca crea), `ops_epic_archive` (PA; `archived:false` reactiva), `ops_sprints` (lectura, sin parámetros), `ops_sprint_add/update/delete` (miembro del proyecto con escritura) | ver Tools | `ops_sprint_delete` solo con 0 ítems. `ops_sprint_activate` está deprecada y no hace nada: el sprint activo sale de las fechas |
 | Modo réplica | `ops_replica_mode_get`, `ops_replica_mode_set` | get: miembro · set: **GA** | **Irreversible.** `dry_run` default **true** |
 | Réplica | `ops_sync_rule_add/update/list/preview/resync`, `ops_sync_runs`, `ops_sync_rule_revisions`, `ops_sync_link_list`, `ops_sync_engine_switch` | **GA** para todo lo `kind: "replica"`; runs/revisions también PA del origen | Una regla `replica` nace **inactiva** (borrador) |
 | Publicación | `ops_client_publish`, `ops_client_unpublish`, `ops_client_publication_get`, `ops_client_publication_list` | PA (+ write) | `ops_client_publish` tiene `dry_run` **default false**: pasá `true` primero |
@@ -242,7 +243,7 @@ ops_taxonomy_upsert({ project_id: "<ORIGEN_UUID>", kind: "cf:visible_cliente", v
 
 Los campos de entregable, cantidad, peso, código y título visibles al cliente se mapean en la configuración
 del planner del **proyecto cliente** (`deliverable_field`, `quantity_field`, `weight_field`, `code_field`,
-`title_field`, `client_visible_field` + `client_visible_value`/`client_hidden_value`). Un campo mapeado debe
+`title_field`, `client_visible_field` + `client_visible_value`/`client_hidden_value`; también `dependency_field` (texto con códigos de predecesoras), `client_text_fields` (hasta 3 campos de texto con etiqueta para el cliente), `client_views`/`client_panels`, `compliance_thresholds` y `health_rule`). Un campo mapeado debe
 existir, estar activo y tener el `value_type` correcto (catálogo para entregable y visibilidad, número para
 cantidad y peso, texto para título). Si el cliente mapea `client_visible_field`, los clones tienen que traer
 ese tag: incluilo en el `field_map` de la regla (paso 9) y confirmalo con el `dry_run` de publicar, que bloquea
@@ -366,6 +367,8 @@ Vocabulario cerrado `[verificado contra el schema de la tool]`:
 | `status_policy.map` | Obligatorio. Estado sin entrada **no viaja**; `"$hide"` retira el clon. `on_unmapped` solo admite `"hold"` |
 | `field_map[].to` | `title`, `priority`, `seq_order`, `start_date`, `end_date`, `is_milestone`, `cf:<field_key>`. Nunca `owner`/`status` (van por `owner_map`/`status_policy`). Lo no listado **no viaja**; `is_milestone` solo si lo declarás |
 | `field_map[].from` | Fuentes en orden, gana la primera no vacía: las mismas de `to` más `$eff_start`, `$eff_end`, `$const:<valor>` |
+| `field_map[].value_map` | `{origen: destino}` por entrada, para destinos catálogo o texto |
+| `filters` | Solo réplica: `[{field: status\|priority\|cf:<k>, op: in\|not_in, values, applies_to: root (default)\|any}]`; en update reemplaza la lista |
 | `owner_map` / `target_owner` | El responsable **nunca** viaja salvo que esté mapeado; el resto recibe `target_owner` |
 | `stage_map` | `{uuid etapa origen: uuid etapa destino}` por id (leé ambos con `ops_stage_list`) |
 | `stage_policy.on_unmapped` | `"none"` (viaja sin etapa, con aviso) o `"hold"` (no viaja) |
