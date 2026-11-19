@@ -1,6 +1,6 @@
 ---
 name: forms-builder
-description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 29 field types in production, the 4 intake typologies, shared resources, task templates and tasks (and how Analytics reads them), PK and activation modes, custom notifications (create, update, delete), PDF templates, attachments, consent, roles and form access, cross-form cascades, scheduled rules (the "automatic forms" M1 engine), blocking rules, conditional display, repeaters, offline, and machine-to-machine loading (dyn_mt_ tokens, Entra client_credentials, idempotency_key, client_local_id, skip_notifications). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; organization, project and user setup comes first through the client-onboarding skill. Reference forms-mcp 1.53.63 (PROD) / 1.53.69 (QA), updated 2026-11-18. XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
+description: Use when designing or building a form in DynamoForms (forms-dynamo) through the forms_* MCP tools for any Dynamo client or project, covering the 29 field types in production, the 4 intake typologies, shared resources, task templates and tasks, PK and activation modes, custom notifications (create, update, delete), PDF templates, attachments, consent, roles and form access, cross-form cascades, scheduled rules (the "automatic forms" M1 engine), blocking rules, conditional display, repeaters, offline, and machine-to-machine loading (dyn_mt_ tokens, Entra client_credentials, idempotency_key, client_local_id, skip_notifications). Systematizes ADR-20 "Dynamo Builder" and the 16 ADR-22 "Schema Maestro" rules for a zero-context agent building a production-quality form; organization, project and user setup comes first through the client-onboarding skill. Reference forms-mcp 1.53.63 (PROD) / 1.53.69 (QA). XLSForm (ODK/KoBo/Smap) translation is NOT done here, use xlsform-translator.
 ---
 
 # forms-builder — construir formularios de alta calidad en DynamoForms vía MCP (`forms_*`)
@@ -42,8 +42,8 @@ aplicado (versión mínima medida por diff de tarballs publicados, con la últim
   `DATE_FORMAT_INVALID` (§3.10): presentes en 1.53.63, ausentes en 1.53.60.
 - `{{variable|fecha_larga}}` en notificaciones (presente en 1.53.65, ausente en 1.53.63): §4.4.
 - `warnings` en notificaciones custom y variables `{{campo:<id>}}` (presentes en 1.53.67, ausentes en 1.53.66): §4.4.
-- Rechazos `P0021` y `P0022` de `forms_submit_*` (nota en las descripciones desde 1.53.67): §0 (validación de servidor).
-El conteo de tools de §0 (81) es el de 1.53.3: no se re-contó en el gateway; cuéntalo en tu sesión.
+- Rechazos `P0021` y `P0022` de `forms_submit_*` (nota en las descripciones desde 1.53.67; los emite la base según el flag, con cualquier versión del MCP): §0 (validación de servidor).
+El conteo de tools de §0 (93) es el del gateway al 2026-11-18 (`FORMS_TOOLS`); cuéntalo en tu sesión.
 
 **Actualización 2026-11-03 (ola Sprint 14 C, PROD): `forms-mcp` 1.53.45 y `analytics-mcp` 0.105.19.** El
 resto de la skill se verificó contra 1.53.3; lo que cambió con esa ola y afecta lo que armás está en §3.3
@@ -74,11 +74,11 @@ eso aplica.
 
 ---
 
-## 0. Inventario de tools MCP `forms_*` (81 en el gateway al 2026-10-22) + `dynamo_session_status`
+## 0. Inventario de tools MCP `forms_*` (93 en el gateway al 2026-11-18) + `dynamo_session_status`
 
-**81 es la superficie del gateway** (`mcp.dynamotech.co`, `forms` 1.53.3: `FORMS_TOOLS` de
-`mcp-dynamo/packages/mcp-gateway/src/manifest.ts` en `main` `ae7a367` lista 81, contadas el 2026-10-22;
-el valor en vivo lo da `dynamo_session_status().versiones.forms`). El paquete `forms-mcp` define 82 y el
+**93 es la superficie del gateway** (`mcp.dynamotech.co`: `FORMS_TOOLS` de
+`mcp-dynamo/packages/mcp-gateway/src/manifest.ts` lista 93 el 2026-11-18, igual en `main` con `forms-mcp` 1.53.63
+(PROD) y en `qa` con 1.53.69; el valor en vivo lo da `dynamo_session_status().versiones.forms`). El paquete `forms-mcp` define 82 y el
 gateway no sirve `forms_session_status`. En 1.52.14 eran 72 en el gateway: 1.53 suma 9 tools (lista en «Qué
 cambió entre `forms-mcp` 1.52.14 y 1.53.3», más abajo).
 La superficie crece casi cada semana — **no confíes en este número ni en la tabla de abajo como lista
@@ -134,6 +134,7 @@ tenés que tener resuelto ANTES de llamarlas.
 | Diagnóstico de envíos | `forms_submit_incidents`, `forms_orphan_attachments` | Lecturas (pese al nombre, `forms_submit_incidents` no escribe). Responden "¿por qué no se guardó el envío de este form, tal día?": `forms_submit_incidents({ form_id \| project_id, from?, to?, class?, stage?, limit? })` une lo que reportó el navegador, el servidor y el MCP (default últimas 24 h, máx. 90 días; la ingesta tarda 1–5 min; nunca devuelve valores ni PII). `forms_orphan_attachments({ form_id })` lista los adjuntos que el janitor borró porque su envío nunca se completó (`lostAttachment: true` = pérdida real; hoy solo asocia el blob al form cuando la ruta lo trae, o sea la cola offline). Gate: admin del proyecto o global-admin. Usalas antes de reportar un bug de envío. |
 | Bandeja personal | `forms_list_my_inbox` | La «campanita» de QUIEN LLAMA en un proyecto: tareas abiertas asignadas a vos o al pool de un rol tuyo y correos que te llegaron. Solo lectura, no marca nada como leído (§4.15). |
 | Diagnóstico QA | `forms_get_pdf_access_token` | Inerte en PROD (flag apagado): devuelve 42501 incluso a un global-admin. |
+| Reacciones (rx), `forms-mcp` ≥1.53.54 | `forms_get_response_reactions`, `forms_wait_reactions`, `forms_list_reactions`, `forms_reactions_health` (lectura), `forms_retry_reaction` (escritura, acepta `idempotency_key`) | Motor de reacciones asíncrono: espera con `forms_wait_reactions`, diagnostica con `forms_get_response_reactions`/`forms_list_reactions`/`forms_reactions_health` y reintenta una fallida con `forms_retry_reaction`. |
 | Sesión y tokens | `dynamo_session_status`, `dynamo_token_mint`, `dynamo_token_list`, `dynamo_token_revoke` | No son `forms_*` — viven en el namespace `dynamo_*`. `dynamo_session_status` trae probes de analytics, forms y auth y un resumen de ops. Los tokens de máquina `dyn_mt_` son para cargas por script (§4.14). |
 
 **Qué cambió entre `forms-mcp` 1.52.14 y 1.53.3** [verificado por diff de los tarballs publicados de
@@ -193,7 +194,7 @@ lógico). Con la misma clave y el mismo input no vuelve a ejecutar: devuelve el 
 `IDEMPOTENCY_KEY_REUSED`. Usalo en todo `forms_submit_*`, `forms_create_*` y carga en loop: un error de red
 en una escritura **no prueba** que no se aplicó. No lo aceptan las tools que devuelven credenciales
 (`forms_begin_attachment_upload`, `forms_begin_pdf_template_upload`, `forms_request_attachment_upload`), el sondeo
-`forms_get_attachment_upload` ni `forms_run_schedule_rules` (que con `dry_run:false` sí escribe). Una
+`forms_get_attachment_upload` ni `forms_run_schedule_rules` (que con `dry_run:false` sí escribe) ni `forms_export_qr` (URLs firmadas de 15 min). Una
 respuesta de más de 16 MiB no llega: en una lectura acotá la consulta; en una escritura el mensaje avisa que
 **ya se ejecutó** y que no reintentes a ciegas.
 
@@ -235,7 +236,7 @@ tiene que hacerlo él mismo:
   PROD no está verificado, y quedan fuera `isImage`, la operación `label` y los repetidores sin el sub-flag.
   Regla práctica: si el form tiene un `conditional`, un `calculation` o una PK que lee un `info_text`
   dinámico, **mandá vos el valor ya resuelto** en `response_data` (con la clave presente el servidor nunca la
-  pisa); si no, el derivado cae a su `defaultValue`/0 y la PK sale vacía, sin error. Un `info_text`
+  pisa); si no, el derivado cae a su `defaultValue`/0 y la PK sale vacía, sin error mientras `forms_runtime_flags.derived_unresolved_enforcement` esté apagado (nace apagado). Encendido, el trigger `b_derived_unresolved_guard` rechaza el envío con `P0020` `DERIVED_UNRESOLVED`, salvo canal app, cascadas, reglas programadas, auto-completado y carga masiva. Un `info_text`
   **estático** ausente sí se completa desde `schema.content`, y los `info_text` `form_component`/`value` de
   filas nacidas de una cascada (§4.12) sí se recalculan. `[no verificado en vivo]`: probalo en QA antes de
   prometerlo.
@@ -246,7 +247,7 @@ tiene que hacerlo él mismo:
   interruptor (`forms_runtime_flags.required_enforcement` y `blocking_rules_enforcement`) y ambos nacen en `false`:
   con el interruptor apagado el servidor sigue sin validar, así que **tampoco hoy puedes confiar en él**: manda
   todos los obligatorios y respeta las reglas de bloqueo por tu cuenta. Estado al 2026-11-17 (nota del ticket
-  #18064): los cuatro flags de enforcement (`required`, `blocking_rules`, `pattern`, `option`) estaban apagados en
+  #18064): cuatro de los nueve flags de enforcement (`required`, `blocking_rules`, `pattern`, `option`; allowlist de `enforcement-flags.sql`) estaban apagados en
   PROD y el encendido es una decisión pendiente de Daniel; consulta el estado real antes de asumir. Con el
   interruptor encendido: respeta ocultos y condicionales, es solo-hacia-adelante (en UPDATE cuentan solo los
   required cuyo valor cambió), y **exime** las cargas con `skip_notifications` (M2M) y la carga masiva, las cascadas,
@@ -2830,12 +2831,12 @@ forms_create_custom_notification({
   apuntar a un campo concreto usá `{{campo:<component_id>}}` o `{{<grupo>/<etiqueta>}}` (adjuntos: sufijo
   `_link`). La respuesta de éxito trae `warnings` (no bloquea; la clave se omite si no hay avisos). Formas,
   regla y contrato completos: skill `forms-dynamo:automatizacion-forms` § Notificaciones custom y webhooks.
-- **`warnings` (forms-mcp ≥1.53.67):** `[{ variable, motivo: "ambigua"|"estandar"|"reservada", campos: [{id, label,
+- **`warnings` (forms-mcp ≥1.53.67; solo QA hoy: el gateway PROD sirve 1.53.63):** `[{ variable, motivo: "ambigua"|"estandar"|"reservada", campos: [{id, label,
   grupo}], sugerencia: ["{{…}}"] }]`. Salta si `subject`, `body_content` o `pdf_filename_template` usan una variable
   que varios campos comparten o que coincide con una variable estándar/reservada. **No bloquea** la escritura. En
   `forms_update_custom_notification` se calcula solo si mandas alguno de esos tres campos. Léelo siempre tras
   crear o editar una notificación: el correo sale igual y con la variable equivocada.
-- **Fechas legibles `{{<variable>|fecha_larga}}` (forms-mcp ≥1.53.65):** convierte una fecha ISO (AAAA-MM-DD) en
+- **Fechas legibles `{{<variable>|fecha_larga}}` (forms-mcp ≥1.53.65; lo resuelve el worker de notificaciones, así que funciona también en PROD; solo la mención en la descripción de la tool exige ≥1.53.65):** convierte una fecha ISO (AAAA-MM-DD) en
   «sábado 14 de noviembre» (minúsculas, sin año); cualquier otro valor sale igual que `{{<variable>}}`. Es opt-in:
   sin el sufijo la variable sale como antes.
 
@@ -3635,7 +3636,7 @@ la tool antes de armarlo; no lo inventes. Lo que hay que saber:
   `weekly`/`once`; exactamente 1 coincidencia, si no escribe vacío y avisa en `errors`),
   `{"resolved":"<field_id>"}`, `{"run_date":true}`.
 - `value_from`: `{field_id}` | `{by_period:{"1".."12"}, related?}` | `{constant:n}` (solo
-  `reconcile_sweep`). Un valor 0 o vacío hace que `create` salte la ocurrencia y la reintente después,
+  `reconcile_sweep`); `skip_unresolved:true` (solo `reconcile_sweep`, nunca con `constant`; si no, 22023): un valor resuelto NULL o <=0 no se escribe y se cuenta en `skipped`, también en `dry_run` (#12449). Un valor 0 o vacío hace que `create` salte la ocurrencia y la reintente después,
   salvo `action.allow_empty_value:true`.
 - `source_filter` (`{conditions:[…], logic}`, operadores con guion más `related`/`related_date`) decide qué
   registros son candidatos; `period_filter` solo con `calendar_month`.
@@ -3736,7 +3737,7 @@ máquina no puede usarlas por HTTP.
   de red puede duplicar la respuesta (salvo que la PK la versione).
 - Un error de red en una escritura no prueba que no se aplicó: verificá leyendo antes de reintentar. Si el
   resultado supera el tope de tamaño, el gateway responde "YA SE EJECUTÓ… no reintentes a ciegas".
-- `forms_run_schedule_rules` y las tools que devuelven credenciales (`forms_begin_*_upload`,
+- `forms_run_schedule_rules`, `forms_export_qr` (URLs firmadas de 15 min) y las tools que devuelven credenciales (`forms_begin_*_upload`,
   `forms_request_attachment_upload`, `dynamo_token_mint`) no aceptan `idempotency_key`.
 
 **`skip_notifications` por camino:** en `forms_submit_private_response` solo lo puede pedir un
@@ -4033,6 +4034,9 @@ release del 2026-10-19 (salvo que su interruptor esté apagado; el estado en PRO
 | `P0008` | `FIELD_MIN_VALUE_VIOLATED` | `number` menor que `minValue` | Corregí el valor |
 | `P0009` | `CAPTCHA_REUSED` | Captcha reutilizado en un envío público o por token (el HTTP responde 403 `CAPTCHA_FAILED`). Solo camino HTTP, §4.14: por MCP el hash de captcha llega NULL | Pedí un captcha nuevo; una máquina no puede usar esas RPCs (§4.14) |
 | `P0010` | `FIELD_NUMBER_TYPE_INVALID` | Valor no numérico en `number` (solo con `number_type_enforcement`) | Mandá un número |
+| `P0020` | `DERIVED_UNRESOLVED` | `info_text` derivado sin resolver (solo con `derived_unresolved_enforcement`, §0) | Mandá el valor resuelto |
+| `P0021` | `REQUIRED_FIELD_MISSING` | Falta un campo `required` visible (solo con `required_enforcement`, §0) | Mandá todos los obligatorios |
+| `P0022` | `BLOCKING_RULE_VIOLATED` | Se dispara una regla de bloqueo (solo con `blocking_rules_enforcement`, §0) | Respetá la regla |
 | `P0014` | `FIELD_OPTION_INVALID` | Valor fuera de las `options` estáticas (solo con `option_enforcement`) | Usá un `value` de `options` |
 | `P0015` | `FIELD_PATTERN_VIOLATED` | Texto que no cumple `textConfig.pattern` (solo con `pattern_enforcement`) | Corregí el valor o el patrón |
 | `22023` | varios (`RESPONSE_DATA_NOT_OBJECT`, `systemManaged`, `partitionRules`, `membershipRules`, "solo por tarea", config de schema, cascadas, referencia rota nueva en un `schema` —#10996—, `RC_COLUMNA_INEXISTENTE`, `form_mode_config` incompleto en un form activo) | Regla de dominio o schema inválido | Leé el mensaje: dice la regla y el campo |
