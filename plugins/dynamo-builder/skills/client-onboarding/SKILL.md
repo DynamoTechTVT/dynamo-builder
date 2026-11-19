@@ -20,6 +20,15 @@ o dashboards (otras skills), ni lo que no tiene tool (§1.5 y §18).
 `9abc28a`, ops-dynamo `main` `6cde33e`. Si `dynamo_session_status` reporta otras versiones (§0),
 revisá las tablas de §1 antes de confiar en ellas.
 
+**Actualización 2026-11-18.** Versiones servidas por el gateway, leídas del `package-lock.json` de `mcp-dynamo`:
+en PROD (`main`) forms-mcp 1.53.63 · analytics-mcp 0.105.22 · auth-mcp 1.16.3 · ops-mcp 3.83.0 · **pqrs-mcp 1.16.2**
+· **crm-mcp 0.10.1**; en QA (`qa`) forms-mcp 1.53.69 · analytics-mcp 0.105.24 · ops-mcp 3.84.0 · **pqrs-mcp 1.17.0**
+· **crm-mcp 0.11.1** (los últimos publicados en el registro al 2026-11-18 eran pqrs-mcp 1.17.0 y crm-mcp 0.11.1: aún no
+promovidos a PROD). Las tablas de §1 siguen verificadas contra el 2026-10-12; no se re-contaron las tools `auth_*`.
+**Adjuntos de un cliente:** la vigencia de los links públicos de adjuntos (30 días por defecto) se fija por proyecto
+u organización con `forms_get/set_attachment_link_ttl` y `forms_get/set_org_attachment_link_ttl` (la de organización,
+solo global admin): ver `forms-builder` §4.6. No forma parte del alta, pero conviene acordarla con el cliente.
+
 **Regla de oro para lo no confirmado:** si un nombre de parámetro o un código de error no está
 escrito acá, leé el schema real con `ToolSearch` (§0) y, ante la duda, **leé el recurso antes de
 escribir**. Marcas usadas: `[verificado]` = leído en el código de `main` o en el schema vivo del

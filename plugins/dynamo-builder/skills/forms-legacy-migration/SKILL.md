@@ -114,7 +114,7 @@ caminos sobre el mismo form sin anotar cuál cargó qué.**
 - **Borrados** (`forms_admin_delete_form`, `delete_shared_resource`) sobre un proyecto con datos de
   cliente son irreversibles: autorización nombrada y lista de ids **congelada** en el script (no releída
   en vivo, para que un drift posterior no amplíe el alcance).
-- Agentes no marcan `done`: el techo es `to_be_human_reviewed`.
+- Agentes no marcan `done`: el techo es `en_qa`.
 
 ---
 
@@ -1481,7 +1481,7 @@ asistencia/egresos: **no existen en `main`** (§4.3).
 - Cargar por MCP en bucle sin freno ni `idempotency_key`, o recargar por MCP después de 24 h esperando
   que no duplique (§0.1, §8.5). Mezclar caminos de ingreso sobre el mismo form sin anotar cuál cargó qué.
 - Registrar un adjunto subido por una vía que no pidió el SAS a la Function App (§11.2).
-- Marcar un ticket `done` (el techo es `to_be_human_reviewed`).
+- Marcar un ticket `done` (el techo es `en_qa`).
 
 ### 15.3 Dónde se documenta
 

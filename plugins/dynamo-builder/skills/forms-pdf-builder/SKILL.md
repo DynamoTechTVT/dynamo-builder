@@ -136,7 +136,7 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 | Texto fijo | `value: { source: "literal", value }` | |
 | Remitente | `value: { source: "submitter", attr: "name" \| "email" }` | Nombre o correo de quien envió |
 | Imagen (firma o foto) | `type: "image"`, `value: { source: "attachment", fieldId, index? }`, `width`, `height` | **Firma verificada**: se pinta escalada a la caja. `index` elige el N-ésimo archivo de un campo con varios |
-| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea |
+| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea. Con `maxWidth` ninguna línea dibujada lo supera (#18037): si el texto no cabe, primero **reduce la fuente** en pasos de 0,5 pt hasta un mínimo de 4 pt o el 60 % de `fontSize`, lo que sea mayor, sin pasar de `fontSize` (nunca por debajo de 4 pt) y, solo si ni así cabe, corta duro por ancho sin perder texto. Un texto que ya cabe se dibuja igual que antes. Verificado en `functions/src/lib/pdf/overlayEngine.ts` (`forms-dynamo` `main`) |
 | Texto: campos obligatorios | `fontSize` (≤ 100) y `color` (`#RGB` o `#RRGGBB`) | Sin ellos el schema rechaza el overlay |
 | Repetidor | `repeater: { groupId, offsetX, offsetY, offsetPage, maxInstances?, startIndex? }` | `startIndex` es base 0: "Inicio" 1 = `startIndex` 0 (default, no se guarda); "Inicio" 3 = `startIndex: 2` |
 | Coordenadas | `x`, `y` en pt | **Origen abajo-izquierda**; `y` es la **línea base** del texto y la **esquina inferior** de la imagen |
