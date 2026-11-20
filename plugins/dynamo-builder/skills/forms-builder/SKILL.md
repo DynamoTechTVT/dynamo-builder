@@ -2221,6 +2221,8 @@ largo, y el servidor cuenta las instancias como el **máximo** largo entre los a
 la carga masiva. `[no verificado en vivo]`: el tope sale
 del código; rendimiento y PDF con un repetidor de más de 20 instancias no se midieron.
 Los campos `image_*`/`file_*`/`signature` dentro de un repetidor no se pueden diligenciar por MCP (§4.6).
+En Analytics, cada instancia de un repetidor es una fila, y desde #19058 `sum_by_category` suma al grano
+ítem (p. ej. la cantidad entregada por elemento y talla de un saldo de inventario, `analytics-builder` §4.12).
 
 **Vista resumen de un repetidor: `group.repeaterSummary` (#14957, forms-mcp ≥1.53.60).** En un grupo con
 `isRepeater: true`: `repeaterSummary: { enabled: boolean, columns?: string[] }`. Es solo presentación del renderer (no
@@ -3191,6 +3193,28 @@ sufra):
 - `forms_delete_form` borra en cascada los dashboards del form, sus datasets y sus valores normalizados.
 - Lo que crean las reglas programadas (§4.13) y las cascadas (§4.12) se ve en Analytics como cualquier
   respuesta; las tareas que nacen de esas filas, por `source:"tasks"`.
+
+#### 4.7.1 Form de movimientos de inventario (ingresos/ajustes) para un saldo en Analytics
+
+Cuando el cliente quiere ver la existencia por elemento y talla (Σ ingresos − Σ entregas), el form de
+Entrega ya existe (uno o dos repetidores con elemento, talla y cantidad) y falta el de **Ingresos**. El
+widget del saldo se arma en `analytics-builder` §4.12: no copies acá su gramática. Del lado de Forms:
+
+- **Un elemento y una talla por registro**, a grano respuesta, **sin repetidor**. En un mismo widget, el
+  primario y cada miembro del `union` van a un solo grano (respuesta, o un mismo repetidor), y es la forma
+  decidida para el primer caso real (D27 de ACCIONE). Un ingreso de 3 elementos son 3 respuestas.
+- **`elem`**: `select` con `dataSource` al **mismo** recurso compartido y el **mismo** `valueField` que el
+  elemento de la Entrega (§4.1). **`talla`**: exactamente las mismas opciones (las mismas **llaves**) que
+  la talla de la Entrega. El cruce entre los dos forms es por texto: una llave distinta (`"m"` vs `"M"`,
+  otro `valueField`) abre una fila o columna aparte en el saldo.
+- **`cant`**: `number` (§3.8). El ajuste negativo (merma, conteo físico menor) se registra como cantidad
+  negativa: el motor suma el valor sin tipo de movimiento. `[no verificado en vivo]`: que un `number` sin
+  `minValue` acepte un valor negativo; probalo en un form de QA antes de prometerlo.
+- **Saldo inicial = el primer ingreso con el conteo físico.** Sin él, el saldo arranca negativo con la
+  primera entrega.
+- **`forms_set_form_analytics` en los dos forms** (Ingresos y Entrega). `forms_copy_form` no copia el flag.
+- **El form de Entrega no cambia.** Sus repetidores se leen tal cual; mantener **obligatorio** el elemento
+  evita la fila `__null__` (entregas sin elemento) en el saldo.
 
 ### 4.8 Consentimiento
 
