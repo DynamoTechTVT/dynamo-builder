@@ -3208,8 +3208,9 @@ widget del saldo se arma en `analytics-builder` §4.12: no copies acá su gramá
   la talla de la Entrega. El cruce entre los dos forms es por texto: una llave distinta (`"m"` vs `"M"`,
   otro `valueField`) abre una fila o columna aparte en el saldo.
 - **`cant`**: `number` (§3.8). El ajuste negativo (merma, conteo físico menor) se registra como cantidad
-  negativa: el motor suma el valor sin tipo de movimiento. `[no verificado en vivo]`: que un `number` sin
-  `minValue` acepte un valor negativo; probalo en un form de QA antes de prometerlo.
+  negativa: el motor suma el valor sin tipo de movimiento. Verificado en QA el 2026-11-20 (#19284): un
+  `number` sin `minValue` aceptó `-2` y el saldo de esa celda bajó en 2. Con `minValue` ≥ 0 el ajuste
+  negativo lo rechaza el servidor (§3.8): no lo declares en `cant`.
 - **Saldo inicial = el primer ingreso con el conteo físico.** Sin él, el saldo arranca negativo con la
   primera entrega.
 - **`forms_set_form_analytics` en los dos forms** (Ingresos y Entrega). `forms_copy_form` no copia el flag.
