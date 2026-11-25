@@ -306,8 +306,8 @@ Qué agrega cada versión (fuente: el `description` del propio JSON-Schema):
 |---|---|
 | `1.0` | Catálogo original: `metric`, `presence`, `presence_detail`, `branding`, `none` |
 | `1.1` | `timeseries`, `measure`, `query.filters` estáticos, `time_range`, `filter_bar`, `drill`, `interactions` |
-| `1.2` | Modelo de datos: `query.dataset` (alias), `source:"calc"` con `operands`/`expr`, `agg:"avg"` en operandos de calc, `source:"rows"` + tipo `data-table`, timeseries multi-serie + tipo `column-chart`, `group_by` (matriz), `source:"tasks"` (§3.4) |
-| `1.3` | Hereda 1.2 y suma tipo `map` con `source:"geo"`, y `source:"attachment"` para `image` ligada. **El `description` del root solo nombra esas dos capacidades, pero otras claves gatean en `"1.3"` también:** `source:"ledger"` (§3.2), `metric.union` (≤ 3 datasets) y, del `filter_bar`, `slicers[].hidden` e `invert` (mig. 310), `compose` y `control:"year_dropdown"` (335), `control:"date_hierarchy"` (385), `relation_filter` (473), `native_dataset` (488), `period_cut` con `periods`/`period_modes`, `dataset_const`/`dataset_no_equivalent` (517/518) y `weekday_map` (554). No se inventó un `"1.4"` a propósito. Si vas a usar una de esas claves, confirmala con `analytics_get_spec_format` antes de escribirla |
+| `1.2` | Modelo de datos: `query.dataset` (alias), `source:"calc"` con `operands`/`expr`, `agg:"avg"` en operandos de calc, `source:"rows"` + tipo `data-table`, timeseries multi-serie + tipo `column-chart`, `group_by` (matriz), `column_by` (matriz de suma, #19058), `source:"tasks"` (§3.4) |
+| `1.3` | Hereda 1.2 y suma tipo `map` con `source:"geo"`, y `source:"attachment"` para `image` ligada. **El `description` del root solo nombra esas dos capacidades, pero otras claves gatean en `"1.3"` también:** `source:"ledger"` (§3.2), `metric.union` (≤ 3 datasets; con él `union[].sign`, y el mismo alias en dos miembros solo con `sum_by_category` y tupla `(dataset, field_key, group_by, column_by)` distinta — §4.12) y, del `filter_bar`, `slicers[].hidden` e `invert` (mig. 310), `compose` y `control:"year_dropdown"` (335), `control:"date_hierarchy"` (385), `relation_filter` (473), `native_dataset` (488), `period_cut` con `periods`/`period_modes`, `dataset_const`/`dataset_no_equivalent` (517/518) y `weekday_map` (554). No se inventó un `"1.4"` a propósito. Si vas a usar una de esas claves, confirmala con `analytics_get_spec_format` antes de escribirla |
 | `2.0` | Hereda 1.3. **Su ÚNICA diferencia de forma es que la colección se llama `components` en vez de `widgets`** (ADR-0089) |
 
 **El ajv del schema NO atrapa todas las incompatibilidades de versión.** Un spec
@@ -672,7 +672,7 @@ control visible que no hace nada.
 | `none` | Nada (componentes decorativos: `text`, `image` estática) | 1.0 | solo `source` |
 | `presence` | Presencia neta, **siempre fresca** | 1.0 | `field: total_in \| by_type \| by_place` |
 | `presence_detail` | Últimos movimientos | 1.0 | `limit` (1..500), `scope?: "recent"\|"inside"` (`inside`: quién está adentro, una fila por persona, ignora `limit`, tope 5000) |
-| `metric` | Agregado sobre un campo | 1.0/1.1 | `field_key`, `metric_type`, + `filters`, `time_range`, `date_field` (fecha de negocio), `dataset`, `union` (≤ 3 datasets, 1.3), `count_field_key`, `resolve_label`, `group_by`, `compare_field_key`, `sparkline`, `companions` |
+| `metric` | Agregado sobre un campo | 1.0/1.1 | `field_key`, `metric_type`, + `filters`, `time_range`, `date_field` (fecha de negocio), `dataset`, `union` (≤ 3 datasets, 1.3; por miembro `sign` y `column_by`), `count_field_key`, `resolve_label`, `group_by`, `column_by` (matriz de suma: solo `sum_by_category` + `group_by`, §4.12), `compare_field_key`, `sparkline`, `companions` |
 | `timeseries` | Serie(s) temporal(es) | 1.1 / 1.2 multi | `field_key`+`agg` (mono) **o** `series[]` (1..4), `bucket`, `time_range` obligatorio, `date_field`, `timezone`, `filters`, `dataset` |
 | `measure` | Ratio / porcentaje del total | 1.1 | `measure_type`, `numerator`, `denominator`, `format`, `time_range`, `date_field`, `dataset` |
 | `calc` | Medida calculada sobre 1..16 operandos (solo en `measure-card`) | 1.2 | `operands`, `expr` (AST), `display`, `format`, `time_range`, `date_field` |
@@ -692,9 +692,19 @@ control visible que no hace nada.
   `superRefine` del zod y espejadas server-side: exige `metric_type` ∈
   `distribution | sum_by_category`; tiene que ser **distinto** de `field_key`; y
   es **mutuamente excluyente** con `count_field_key`, con `resolve_label` y con
-  `dataset` (o sea: **no hay matriz cross-dataset en v1**). Al revés,
+  `dataset`. La matriz cross-dataset existe **solo** como `union` de
+  `sum_by_category` con `column_by` (el saldo de inventario, §4.12). Al revés,
   `metric_type:"sum_by_category"` **exige** `group_by` — sin él nada lo
   distinguiría de `sum`.
+- **`metric.column_by` (matriz de suma, #19058)**: segunda dimensión de
+  `sum_by_category`, payload `{"<group_by>": {"<column_by>": total}}`. Tiene que
+  ser distinto de `group_by` y de `field_key`; es excluyente con
+  `count_field_key`, `resolve_label`, `compare_field_key`, `group_resource`,
+  `dataset`, `sparkline`, `companions` y los campos `$dim:`; y los tres campos van
+  al mismo grano (respuesta, o el **mismo** repetidor). `sum_by_category` con
+  `field_key` y `group_by` del mismo repetidor suma al grano ítem (con o sin
+  `column_by`); `avg_by_category` y `series_by_category` ahí siguen rechazados con
+  `group_by_repeater_requires_distribution`.
 
 `metric_type` ∈ `distribution | avg | count | sum | median | median_upper | min |
 max | sum_by_category | avg_by_category`, más `series_by_category` (solo en
@@ -1059,6 +1069,10 @@ tener sentido cuando hay varios forms. Lo afirman DOS puertas, no una: el gate
 `multi_dataset_requires_curated_access` (42501). **Apagar la herencia es tu
 responsabilidad y va ANTES del attach** (R6); si el tablero es multi-form, su
 acceso se administra con caminos explícitos (§4.7).
+
+El mismo alias puede ir **dos veces** en un `union` de `sum_by_category` (dos
+repetidores del mismo form, p. ej. el saldo de §4.12), y entonces ningún slicer
+puede declarar cobertura para ese alias (§4.12, límite c).
 
 ### 4.3 Relaciones entre datasets
 
@@ -1474,6 +1488,119 @@ del sobre (§R5); (2) `forms_list_schedule_runs` y `forms_list_schedule_occurren
 registro?; (4) `forms_list_form_responses`: ¿entró una carga?; recién después, el
 spec.
 
+### 4.12 Saldo de inventario (ingresos − salidas por elemento y talla)
+
+**Cuándo usarla.** La existencia es Σ ingresos − Σ salidas por (elemento, talla),
+y las salidas viven en uno o dos repetidores de **otro** form (p. ej. una Entrega
+con un repetidor de dotación y otro de EPP). Es un `sum_by_category` con segunda
+dimensión (`query.column_by`) y un `query.union` cuyos miembros restan
+(`sign:-1`). El form de Ingresos se arma con `forms-builder` §4.7.1.
+
+**Pre-requisitos.**
+- `has_analytics:true` en los **dos** forms (§4.1, `forms_set_form_analytics`).
+- Dashboard con primario = Ingresos. `inherit_form_roles` **apagado antes** de
+  `analytics_attach_dataset` del form de Entrega (alias de ejemplo `entregas`; R6, §4.2).
+- `versiones.analytics` ≥ `0.105.26` en tu sesión (§0), y `analytics_get_spec_format({section:"query.metric"})`
+  lista `column_by`. Si no aparece, la receta no existe en ese ambiente: no la escribas.
+- `spec_version:"1.3"` en el documento (`union` gatea en 1.3; `column_by` solo, en 1.2 — R2).
+
+**El widget completo** (campos del ejemplo: Ingresos `elem`/`talla`/`cant`; Entrega
+`dot-tipo`/`dot-talla`/`dot-cant` y `epp-tipo`/`epp-talla`/`epp-cant`):
+
+```json
+{ "spec_version": "1.3",
+  "grid": { "cols": 24, "row_height": 24, "margin": [20, 20] },
+  "theme": { "design": "v2", "rules": { "stock": [
+    { "lte": 0, "tone": "negative", "label": "Agotado" },
+    { "lte": 5, "tone": "warning",  "label": "Bajo" },
+    { "tone": "positive", "label": "OK" } ] } },
+  "widgets": [{
+    "id": "w-saldo", "type": "distribution-bar", "title": "Saldo por elemento y talla",
+    "layout": { "x": 0, "y": 0, "w": 24, "h": 10 },
+    "query": { "source": "metric", "metric_type": "sum_by_category",
+      "field_key": "cant", "group_by": "elem", "column_by": "talla",
+      "union": [
+        { "dataset": "entregas", "field_key": "dot-cant", "group_by": "dot-tipo", "column_by": "dot-talla", "sign": -1 },
+        { "dataset": "entregas", "field_key": "epp-cant", "group_by": "epp-tipo", "column_by": "epp-talla", "sign": -1 } ] },
+    "style": { "variant": "matrix", "thresholds": { "ref": "stock" },
+      "matrix_domain": { "rows": ["Camisa", "Casco"], "cols": ["S", "M", "L", "__null__"] } },
+    "interactions": { "emit": false },
+    "freshness": { "mode": "live" } }] }
+```
+
+`matrix_domain` `{rows, cols}` fija el orden de las tallas y muestra las celdas
+vacías (§7.13). `interactions:{"emit":false}` es **obligatorio y explícito**:
+omitirlo también se rechaza.
+
+**Cómo leer el resultado.** `{"<elemento>": {"<talla>": saldo}}`: filas = `group_by`,
+columnas = `column_by`. `NULL` en cualquier eje cae en `"__null__"` (el casco sin
+talla, la entrega sin elemento). Un 0 se conserva: saldo 0 es un dato. Una celda
+**negativa** es un saldo en rojo real (salió más de lo que entró), no un error del
+motor. Con Ingresos Camisa M 20 y Casco sin talla 5, y entregas Camisa M 3+2,
+Camisa L 4, Casco 1 y una dotación M 1 sin elemento, el motor da
+`{"Camisa":{"M":15,"L":-4},"Casco":{"__null__":4},"__null__":{"M":-1}}`.
+
+**Semáforo de mínimo.** Reglas con nombre en `theme.rules` citadas con `{ref}` (§7.3),
+en `style.thresholds` (umbral global por celda) o en `style.column_thresholds`.
+En la matriz de suma la llave de `column_thresholds` es el **valor crudo de
+`column_by`** (la talla, p. ej. `{"S": {"ref": "stock_s"}}`; `[]` deja esa columna
+sin color), aunque el `description` del schema diga «valor crudo de `query.group_by`»: el
+cliente toma la columna de `column_by` (`app/src/spec/matrixAxes.ts` +
+`resolveMatrixColors` en `app/src/components/spec/componentAdapters.tsx`).
+Receta: `<=0` `negative` «Agotado», `<=5` `warning` «Bajo», resto `positive`.
+**No existe `row_thresholds`**: el mínimo es por celda o por talla, nunca por elemento.
+
+**Verificación obligatoria (R4).** `analytics_preview_widget_query` con la `query`
+antes de guardar; `analytics_run_widget_query` después; y cuadre **a mano** de 2–3
+celdas contra `forms_list_form_responses` de los dos forms antes de entregar.
+`analytics_check_spec` en verde no ve la regla de grano ni los alias.
+
+**Errores** (texto literal; al guardar llegan como `invalid_spec`, al previsualizar como `invalid_widget_spec`):
+
+| Texto o `reason` | Causa | Arreglo |
+|---|---|---|
+| `query.column_by requires metric_type "sum_by_category" with query.group_by` | `column_by` con otro `metric_type` o sin `group_by` | `sum_by_category` + `group_by` |
+| `query.column_by requires interactions.emit:false` | `emit:true` o `emit` sin declarar | `"interactions":{"emit":false}` |
+| `query.column_by is not allowed with style.detail_panel` | panel de detalle en la matriz de suma | sacá `style.detail_panel` |
+| `query.union member sign must be 1 or -1` | `sign` `2` o `"-1"` (string) | entero JSON `1` o `-1` |
+| `query.union member sign requires metric_type "sum_by_category"` | `sign` en un `distribution` | solo en `sum_by_category` |
+| `query.union member requires column_by` | el widget tiene `column_by` y un miembro no | `column_by` en **cada** miembro |
+| `query.union member column_by requires query.column_by on the widget` | miembro con `column_by`, widget sin él | declaralo en el widget o sacalo del miembro |
+| `query.union member const_group is not allowed with query.column_by` | `const_group` en la matriz de suma | `field_key` + `group_by` + `column_by` |
+| `query.union members must have distinct dataset keys` | alias repetido con `distribution` | un miembro por alias (solo `sum_by_category` lo admite) |
+| `query.union members must not repeat the same (dataset, field_key, group_by, column_by)` | dos miembros idénticos | la tupla tiene que diferir (otro repetidor) |
+| `query.union dataset "entregas" is used by more than one member; slicers cannot declare coverage for it (v1)` | slicer con `dataset_map`/`dataset_no_equivalent`/`dataset_const` para el alias repetido | sacá la cobertura de ese alias (ver límite c) |
+| `reason=group_by_grain_mismatch` | mezcla de grano respuesta y repetidor entre `field_key`/`group_by`/`column_by` | los tres al mismo grano |
+| `reason=group_by_different_repeaters` | campos de dos repetidores distintos en un mismo miembro | un miembro por repetidor |
+| `reason=group_by_repeater_requires_distribution` | `avg_by_category` sobre un repetidor | `distribution` o `sum_by_category` |
+| `reason=group_resource_repeater_not_supported` | `group_resource` sobre un repetidor o con `column_by` | sin `group_resource` |
+| `reason=union_balance_untranslatable_filters; dataset=entregas` | filtro runtime sin traducción para un miembro de un saldo (`sign:-1`) | ver límite c |
+
+**Lo que esta receta no hace** (no son bugs; no los suavices al cliente):
+
+- **(a) Sin `time_range` ni filtro de fecha.** Con ventana da el **movimiento neto
+  del período**, no el saldo. No hay guard: es tu responsabilidad no ponerla.
+- **(b) No es tiempo real.** El normalizador corre cada 5 min (hasta ~15): una
+  entrega aparece en el saldo minutos después. Una respuesta dada de baja
+  (`forms_deactivate_responses`) sale sola y **sube** el saldo.
+- **(c) Slicers fail-closed.** Con el alias repetido no se puede declarar cobertura
+  (`dataset_map`/`dataset_no_equivalent`/`dataset_const`), así que un `filter_bar`
+  por talla o elemento **no alcanza** a las entregas. Un filtro runtime sin
+  traducción en un saldo da `union_balance_untranslatable_filters` en la
+  previsualización, y `analytics_run_widget_query` sirve el saldo completo con
+  `filters_applied:false`: nunca la mitad (solo ingresos), pero tampoco filtrado.
+- **(d) Sin aviso.** El semáforo solo **pinta**. Avisar a Logística cuando el saldo
+  cae bajo el mínimo es otro producto (#19282): no lo prometas.
+- **(e) Sin cross-filter, sin `detail_panel` y sin UI de autoría** de
+  `column_by`/`sign` en el panel de componentes: se escribe por MCP o JSON. Con
+  otra `variant` que no sea `matrix`, el componente muestra `invalid-config`.
+- **(f) El cruce es por texto.** Las opciones de talla tienen que ser las mismas
+  llaves en los dos forms; la llave del elemento es el valor del catálogo
+  (renombrarlo parte la historia en dos filas) y un «Otro elemento» de texto libre
+  cae en `__null__`.
+- **(g) Link público:** un saldo de inventario no se publica sin revisión humana
+  (R8, §4.8). No afirmes qué ve un visitante anónimo.
+
 ---
 
 ## 5. Playbook end-to-end
@@ -1645,6 +1772,14 @@ spec.
   (`"SI"` y `"Si"`) — no viajan por MCP: el cliente rechaza el cuerpo (`MCP request
   body gives the same key twice in one object`) y claude.ai solo muestra «Tool
   execution failed. You can try again.». Una sola llave alcanza (#7556, §7.8).
+- **Poner `time_range` en un saldo de inventario** — da el movimiento del
+  período, no el saldo (§4.12, límite a).
+- **Esperar que el `filter_bar` filtre las entregas de un saldo** con el alias
+  repetido — no hay cobertura posible (§4.12, límite c).
+- **Prometer un aviso cuando el saldo cae bajo el mínimo** — el semáforo solo
+  pinta (§4.12, límite d).
+- **Buscar un mínimo por elemento** — `row_thresholds` no existe: el mínimo es
+  por celda (`thresholds`) o por talla (`column_thresholds`) (§4.12).
 
 ---
 
@@ -1843,7 +1978,7 @@ Los filtros cruzados combinan las selecciones de **varios visuales** (capas) y d
 
 **Quién emite** (`interactions.emit:false` lo apaga en cualquier componente; `interactions.listen:false` hace que no reciba las capas de los demás):
 
-- **`distribution-bar`** (barras, torta, treemap, `bar-list`, tarjetas y matriz) y las `metric` con `metric_type:"distribution"` o `"sum_by_category"`: emiten por default. La matriz emite `field_key` y `group_by`. Las series temporales y el mapa también emiten, con opt-in: `timeseries` con `emit:true` y una serie definida por exactamente 1 filtro `eq`; `geo` con `emit:true` + `query.place` + `tooltip.field_key` = `place.field_key` (§3.3).
+- **`distribution-bar`** (barras, torta, treemap, `bar-list`, tarjetas y matriz) y las `metric` con `metric_type:"distribution"` o `"sum_by_category"`: emiten por default. La matriz emite `field_key` y `group_by`, salvo la matriz de suma (`column_by`, §4.12): esa **no emite** y exige `interactions.emit:false` explícito. Las series temporales y el mapa también emiten, con opt-in: `timeseries` con `emit:true` y una serie definida por exactamente 1 filtro `eq`; `geo` con `emit:true` + `query.place` + `tooltip.field_key` = `place.field_key` (§3.3).
 - **`data-table` `source:"rows"`**: la celda de una columna emite si esa columna tiene un campo filtrable, o sea un slicer del `filter_bar` sobre el mismo `field_key` (o es la `style.emit_column`). Un clic en el resto de la fila emite la columna primaria (`emit_row_identity` › `emit_column` › primera columna con slicer).
 - **`data-table` ledger** (`output:"rows"`): emite por `query.listen`, ver abajo.
 - **Todos emiten solo lo que el motor acepta.** Un campo emite si es un `field_key` de slicer no inerte (sin `native_dataset`, `period_cut` ni fecha), el campo de un emisor del primario o la `emit_column`. Un emisor de **dataset secundario** emite únicamente si su campo también es slicer (o hay un slicer `native_dataset` sobre él): si no, no emite, porque los demás caerían con `invalid_runtime_filters`. Una columna sin slicer no tiene cursor, hover ni botón.
@@ -1900,7 +2035,7 @@ Claves que llegaron para reproducir tableros hechos a mano (HTML) con el motor d
 
 **Matriz y pendiente (`distribution-bar`)**
 
-- `variant:"matrix"` + `matrix_color:"position"` (color por la banda del producto fila × columna, con `thresholds.ref` a una regla de 4 bandas), `matrix_domain` `{rows, cols}` (fija el orden y muestra las celdas vacías), `matrix_opacity:"count"`, `matrix_axis_labels:"value"|"label"` (números 1–5 en vez de «1 - Muy baja»).
+- `variant:"matrix"` + `matrix_color:"position"` (color por la banda del producto fila × columna, con `thresholds.ref` a una regla de 4 bandas), `matrix_domain` `{rows, cols}` (fija el orden y muestra las celdas vacías), `matrix_opacity:"count"`, `matrix_axis_labels:"value"|"label"` (números 1–5 en vez de «1 - Muy baja»). Para la matriz de suma (saldo de inventario, `column_by`), ver §4.12.
 - `metric_type:"avg_by_category"` + `compare_field_key` + `variant:"slope"` (`slope_labels`, `value_axis.max`): promedio de dos medidas por categoría, «inherente → residual».
 
 **Panel de detalle (`style.detail_panel`)**
