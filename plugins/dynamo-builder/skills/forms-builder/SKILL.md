@@ -3706,6 +3706,43 @@ tarea (§4.7).
   `clear_source_filter | clear_period_filter | clear_starts_on | clear_tasks_from` es la única forma de
   pasar a NULL; `project_id`/`source_form_id` no se cambian.
 
+#### Aviso de stock mínimo: cadencia `balance_sweep` — [forms-dynamo#2345, forms-mcp 1.53.79; verificado en QA 2026-11-24]
+
+Para avisar por correo cuando el saldo de un (elemento, talla) queda bajo su mínimo (bodega, dotación, EPP). No hay tools
+nuevas: son `forms_set_schedule_rule` y `forms_run_schedule_rules`. El saldo se calcula en la base de forms con la misma
+aritmética de la matriz de inventario de Analytics (§4.7.1) y paridad probada contra ella.
+
+- **Cadencia:** `{type:"balance_sweep", period:"day"|"week", item_field_id, size_field_id?, sources:[{form_id, item_field_id,
+  size_field_id?, qty_field_id, sign:1|-1}]}` (1 a 10 fuentes). `item_field_id`/`size_field_id` de la cadencia son campos del
+  form ORIGEN (`source_form_id` = el form de **mínimos**, una fila viva por elemento y talla). Sin `size_field_id` el mínimo
+  es por elemento y ninguna fuente puede declarar talla; con él, todas. Una clave desconocida, `on_submit`, `period_filter`,
+  `horizon`, `for_each` o `genera_tarea_field_id` se rechazan con 22023.
+- **Fuentes:** forms del mismo proyecto, distintos del origen y del destino. `sign:1` suma (ingresos), `sign:-1` resta
+  (entregas). Los campos de una fuente van todos a nivel respuesta o todos en el MISMO repetidor (varios repetidores del mismo
+  form = una fuente por repetidor). Cantidad ilegible o vacía no aporta. Cuentan solo las respuestas vivas; las que nacen de una
+  cascada o de una carga por Excel cuentan igual (el saldo se calcula, no se dispara por evento).
+- **Mínimo y acción:** `value_from` solo `{field_id}` = el campo del mínimo. `action.type` solo `create` hacia el form de
+  **alertas**. El valor nuevo `{balance:true}` en `action.set` escribe el saldo (solo con esta cadencia; con otra, 22023);
+  `{value_from:true}` escribe el mínimo.
+- **Cuándo avisa:** solo si `saldo < mínimo` (estricto: justo en el mínimo no avisa). Un mínimo vacío, 0 o negativo no avisa.
+  Crea UNA respuesta de alerta por par y período; la clave de ocurrencia lleva el período (`day` = la fecha, `week` = la semana
+  ISO), así que corrida repetida el mismo período da `created:0` (no re-avisa) y al período siguiente vuelve a avisar si
+  sigue bajo el mínimo.
+- **Errores visibles, nunca silencio:** fila de mínimos sin elemento (`mínimo sin elemento`) y par con más de una fila viva
+  (`par con más de un mínimo vivo`) quedan en `errors` de la corrida con el `response_id`; el par duplicado no se evalúa.
+- **Cuándo corre:** la diaria de las 05:00 Bogotá (`origin:"cron"`) y la corrida manual. No corre al guardar (`on_submit` se
+  rechaza) ni en la corrida de cierre de las 23:30. Su `dry_run` suma al summary `below` (hasta 50 `{response_id, balance,
+  minimum, exists}` con el `response_id` de la fila de MÍNIMOS, sin valores de elemento ni de talla) y `below_count`.
+- **Receta:** (1) form «Mínimos de bodega» con elemento y talla con las mismas opciones que la entrega, mínimo numérico y PK
+  (elemento, talla); (2) form «Alertas de stock» (elemento, talla, saldo, mínimo, fecha); (3) `forms_create_custom_notification`
+  sobre el form de alertas con los responsables (es esa notificación la que manda el correo: una respuesta nacida de M1 la
+  dispara como cualquier otra); (4) `forms_set_schedule_rule` con `enabled:false`; (5) `forms_run_schedule_rules`
+  `dry_run:true` y revisar `below`; (6) `enabled:true`. Una regla nace habilitada si omitís `enabled`: con la notificación ya
+  activa, la primera corrida manda correos reales.
+- **Verificado en QA** (proyecto scratch, datos sintéticos): Ingresos Camisa/M 20 y Gorra/S 5, Entregas Camisa/M 8 y Gorra/S 3,
+  mínimos 10 y 4 → `dry_run` con `below_count:1` (Gorra S, saldo 2 < 4), corrida real crea la alerta con
+  `{saldo:2, minimo:4, fecha:hoy}`, la notificación custom queda `sent` por ACS y la segunda corrida da `created:0`.
+
 ### 4.14 Carga por API (M2M), tokens de máquina e idempotencia
 
 [verificado en el código, 2026-10-12] Hay dos credenciales de máquina para dos puertas distintas. Ninguna es
