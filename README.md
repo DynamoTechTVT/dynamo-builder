@@ -19,9 +19,9 @@ claude plugin install dynamo-builder@dynamo-builder
 ```
 
 El repo es público: no hace falta cuenta de GitHub ni SSH. Reiniciá Claude Code (o corré
-`/doctor` para confirmar) y listo: las 4 skills quedan disponibles en cualquier sesión,
+`/doctor` para confirmar) y listo: las 5 skills quedan disponibles en cualquier sesión,
 invocables por su slash command (`/forms-builder`, `/xlsform-translator`, `/analytics-builder`,
-`/forms-pdf-builder`) o automáticamente cuando el pedido calza con su descripción.
+`/forms-pdf-builder`, `/bugs-agent`) o automáticamente cuando el pedido calza con su descripción.
 
 ## Skills del plugin `dynamo-builder`
 
@@ -31,6 +31,7 @@ invocables por su slash command (`/forms-builder`, `/xlsform-translator`, `/anal
 | `xlsform-translator` | Leer, inventariar y traducir XLSForms (ODK/KoBo/Smap/KontrolID) a borradores de schema de DynamoForms, uno o un lote, con el script determinista `scripts/xlsform_translate.py` (inventario, grafo de fuentes, borrador validado, trazas). |
 | `analytics-builder` | Playbook para dashboards en Dynamo Analytics vía las tools MCP `analytics_*`: ciclo de vida completo, las 13 fuentes del motor (incluida la de tareas de Forms), diseño v2, acceso por roles de Forms y publicación. |
 | `forms-pdf-builder` | Llevar el formato en papel de un cliente a una plantilla PDF de DynamoForms (genérica u overlay sobre un PDF base): plantillas y PDF base por MCP, la notificación con el PDF adjunto, shape del overlay y mapeo de repetidores. |
+| `bugs-agent` | Cuando algo parece fallar: descartar con lecturas si es un permiso, una configuración o el ambiente; reproducir sin escribir datos; elegir tipo y severidad de la Política de Soporte; redactar un reporte accionable sin secretos ni datos personales, y enviarlo por el canal oficial (Formulario de Soporte en DynamoForms). |
 
 Lo que estas skills no cubren (alta de organizaciones y proyectos, tokens de máquina, migración de
 datos de un sistema legado) lo hace el equipo de Dynamo: pedíselo a tu contacto.

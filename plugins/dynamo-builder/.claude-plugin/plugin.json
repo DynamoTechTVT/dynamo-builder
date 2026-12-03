@@ -1,7 +1,7 @@
 {
   "name": "dynamo-builder",
-  "version": "0.12.0",
-  "description": "Suite de playbooks para construir sobre el ecosistema Dynamo con el conector MCP (https://mcp.dynamotech.co/mcp), pensada para clientes que operan con sus propios permisos. Incluye forms-builder (formularios en DynamoForms: 29 tipos, tareas, cascadas, reglas programadas, notificaciones, adjuntos y carga M2M), xlsform-translator (XLSForms ODK/KoBo/Smap/KontrolID a DynamoForms, con script de lote), analytics-builder (dashboards vía analytics_*, incluida la fuente de tareas) y forms-pdf-builder (PDF personalizado de un formulario). Provee /forms-builder, /xlsform-translator, /analytics-builder y /forms-pdf-builder.",
+  "version": "0.13.0",
+  "description": "Suite de playbooks para construir sobre el ecosistema Dynamo con el conector MCP (https://mcp.dynamotech.co/mcp), pensada para clientes que operan con sus propios permisos. Incluye forms-builder (formularios en DynamoForms: 29 tipos, tareas, cascadas, reglas programadas, notificaciones, adjuntos y carga M2M), xlsform-translator (XLSForms ODK/KoBo/Smap/KontrolID a DynamoForms, con script de lote), analytics-builder (dashboards vía analytics_*, incluida la fuente de tareas), forms-pdf-builder (PDF personalizado de un formulario) y bugs-agent (diagnosticar y reportar un problema a soporte de Dynamo). Provee /forms-builder, /xlsform-translator, /analytics-builder, /forms-pdf-builder y /bugs-agent.",
   "author": {
     "name": "Daniel Velez"
   }
