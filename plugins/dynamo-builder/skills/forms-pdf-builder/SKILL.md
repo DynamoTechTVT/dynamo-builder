@@ -59,7 +59,7 @@ La respuesta trae la fila creada (su `id` es el `notification_id`). Cuando el PD
 
 **Gaps explícitos:**
 
-- No hay tool MCP para generar el PDF (deuda declarada R_PDF en el catálogo de superficie de forms-dynamo). El PDF se genera al enviarse la notificación o a demanda con **Abrir PDF** en la UI.
+- No hay tool MCP para generar el PDF (gap conocido). El PDF se genera al enviarse la notificación o a demanda con **Abrir PDF** en la UI.
 - El editor visual solo agrega overlays de **Texto** e **Imagen**; las formas (`shape`) y `fontFamily` se escriben por JSON o por MCP.
 
 **Invariante (ADR-0004):** si el PDF de una notificación con `include_pdf` falla al generarse, el correo **no sale**. Un PDF roto es un correo perdido: prueba la plantilla antes de activarla en un form con tráfico real.
@@ -100,10 +100,11 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 | Tamaño fuente | pt (el editor limita a 6-72; el schema acepta hasta 100) |
 | Ancho máx (pt) | Salto de línea por ancho |
 | Caracteres por línea | Salto por caracteres; **tiene prioridad** sobre el ancho máx |
+| **Alineación** | Izquierda (default) · Centro · Derecha · Justificado. Habilitada solo con **Ancho máx**; «Izquierda» no escribe la clave. Para justificar, deja vacío **Caracteres por línea** `[verificado en QA, 2026-11-24]` |
 | Color | HEX |
 | **Repetir por grupo** | Grupo repetidor, ΔX, ΔY, ΔPág, **Inicio**, **Máx instancias** ("Auto"). Cada instancia se desplaza (ΔX, ΔY) y/o salta de página (ΔPág) |
 
-**En el editor visual no hay** control de negrita, familia ni alineación. En el JSON sí existe `fontFamily: "regular" | "bold" | "italic"` (siempre Helvetica). La tipografía de marca, la alineación, las barras de color y los encabezados de tabla van **impresos en el PDF base**.
+**En el editor visual no hay** control de negrita ni de familia (la alineación del texto sí, ver arriba). En el JSON sí existe `fontFamily: "regular" | "bold" | "italic"` (siempre Helvetica). La tipografía de marca, las barras de color y los encabezados de tabla van **impresos en el PDF base**.
 
 ### 2.2 Shape del JSON `[verificado 2026-10-12, schema de las tools y editor]`
 
@@ -138,7 +139,8 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 | Texto fijo | `value: { source: "literal", value }` | |
 | Remitente | `value: { source: "submitter", attr: "name" \| "email" }` | Nombre o correo de quien envió |
 | Imagen (firma o foto) | `type: "image"`, `value: { source: "attachment", fieldId, index? }`, `width`, `height` | **Firma verificada**: se pinta escalada a la caja. `index` elige el N-ésimo archivo de un campo con varios |
-| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea. Con `maxWidth` ninguna línea dibujada lo supera (#18037): si el texto no cabe, primero **reduce la fuente** en pasos de 0,5 pt hasta un mínimo de 4 pt o el 60 % de `fontSize`, lo que sea mayor, sin pasar de `fontSize` (nunca por debajo de 4 pt) y, solo si ni así cabe, corta duro por ancho sin perder texto. Un texto que ya cabe se dibuja igual que antes. Verificado en `functions/src/lib/pdf/overlayEngine.ts` (`forms-dynamo` `main`) |
+| Ancho y caracteres | `maxWidth` (pt), `maxCharsPerLine` | `maxCharsPerLine` tiene prioridad; ambos hacen salto de línea. Con `maxWidth` ninguna línea dibujada lo supera: si el texto no cabe, primero **reduce la fuente** en pasos de 0,5 pt hasta un mínimo de 4 pt o el 60 % de `fontSize`, lo que sea mayor, sin pasar de `fontSize` (nunca por debajo de 4 pt) y, solo si ni así cabe, corta duro por ancho sin perder texto. Un texto que ya cabe se dibuja igual que antes. Verificado en `functions/src/lib/pdf/overlayEngine.ts` (`forms-dynamo` `main`) |
+| Alineación del texto | `textAlign: "left" \| "right" \| "center" \| "justify"` (opcional; ausente = `left`, igual que siempre) | Solo actúa con `maxWidth` (la caja). `right`/`center` alinean cada línea contra el ancho de la caja; `justify` reparte el espacio entre palabras para que cada línea termine exactamente en `x + maxWidth`, salvo la última línea de cada párrafo y las de una sola palabra, que quedan a la izquierda. No lo combines con `maxCharsPerLine` si quieres justificar. Medido en QA: 7 líneas no finales terminaron en `x + maxWidth` = 261,00 pt y la final en 253,84 (izquierda) |
 | Texto: campos obligatorios | `fontSize` (≤ 100) y `color` (`#RGB` o `#RRGGBB`) | Sin ellos el schema rechaza el overlay |
 | Repetidor | `repeater: { groupId, offsetX, offsetY, offsetPage, maxInstances?, startIndex? }` | `startIndex` es base 0: "Inicio" 1 = `startIndex` 0 (default, no se guarda); "Inicio" 3 = `startIndex: 2` |
 | Coordenadas | `x`, `y` en pt | **Origen abajo-izquierda**; `y` es la **línea base** del texto y la **esquina inferior** de la imagen |
@@ -153,7 +155,7 @@ Barra superior: navegación de páginas del PDF base, tipo de overlay (**Texto**
 
 ### 2.3 Qué imprime cada tipo de campo `[verificado contra el código de PROD, 2026-10-12]`
 
-El gap ops **#3982** (el overlay imprimía values crudos) se corrigió el 2026-09-18 en el overlay y el 2026-09-19 en la genérica. Ya **no** hace falta deformar el formulario para que el PDF muestre etiquetas.
+El defecto por el que el overlay imprimía values crudos se corrigió el 2026-09-18 en el overlay y el 2026-09-19 en la genérica. Ya **no** hace falta deformar el formulario para que el PDF muestre etiquetas.
 
 | Tipo | Imprime | Nota |
 |---|---|---|
@@ -194,9 +196,9 @@ Las condiciones de un overlay (`condition`) comparan el **value** guardado, no l
 |---|---|
 | Campo suelto | Etiqueta impresa en el base + un overlay de valor |
 | **Repetidor** (1–N filas) | En el base: solo la barra de sección y el encabezado de columnas, **sin franjas, grilla ni números**. Un overlay por columna con `repeater` (ΔY = alto de fila, `maxInstances` = filas que caben) |
-| Repetidor con campos **condicionales por fila** (ej. "interno" → select; "externo" → texto) | Dos overlays en la misma celda, uno por campo; en cada fila solo uno tiene valor. No uses `condition` para esto: en un repetidor mira el campo completo, no la fila (§2.4). Desde el fix #4038 (2026-09-18) las filas 2..N de un repetidor manual se pintan; igual prueba con 2+ filas mixtas |
+| Repetidor con campos **condicionales por fila** (ej. "interno" → select; "externo" → texto) | Dos overlays en la misma celda, uno por campo; en cada fila solo uno tiene valor. No uses `condition` para esto: en un repetidor mira el campo completo, no la fila (§2.4). Desde la corrección del 2026-09-18 las filas 2..N de un repetidor manual se pintan; igual prueba con 2+ filas mixtas |
 | **"Espacios" numerados** (grupos `group-c1…cN`, no repetidores) | Un overlay por campo y espacio. Si está vacío no pinta, así que la fila no se ve. Para la columna "#": un `conditional` oculto por espacio (`"k"` si el campo principal no está vacío; `""` si no) e imprimir ese, en vez de números fijos en el base |
-| Texto largo (`textarea`) | `maxCharsPerLine` + alto reservado. El overlay **no empuja** lo de abajo: si se pasa, se superpone. Ajusta el `maxLength` del formulario a la caja (≈ caracteres por línea × líneas) |
+| Texto largo (`textarea`) | `maxWidth` (+ `textAlign: "justify"` si el cliente lo exige) o `maxCharsPerLine` + alto reservado. El overlay **no empuja** lo de abajo: si se pasa, se superpone. Ajusta el `maxLength` del formulario a la caja (≈ caracteres por línea × líneas) |
 | Firmas | Overlay `image` con caja fija |
 | Casillas del formato del cliente | Overlay `shape` (`check`, `cross`) con `condition` sobre el **value** de la opción |
 | Más filas de las que caben | Otra página del base con ΔPág, o limitar el repetidor (`repeaterMax`). Cada página del base sale siempre, aunque quede vacía: prefiere **limitar** antes que tener una página de continuación. Si el base no tiene la página a la que salta ΔPág, esas filas se omiten sin error |
@@ -209,7 +211,7 @@ Las condiciones de un overlay (`condition`) comparan el **value** guardado, no l
 
 1. Parte del **formato real del cliente** (Word o PDF) y de su **manual de marca**. Si discrepan (ej. un azul distinto), pregunta cuál manda.
 2. Tamaño de página del formato del cliente (carta: 612 × 792 pt). Si hay membrete de página completa (imagen), úsalo de fondo en **todas** las páginas.
-3. Imprime en el base lo estático: título, código y versión, etiquetas ("Fecha:"), barras de sección y encabezados de columnas, con la tipografía y los colores de marca. El overlay solo usa Helvetica (regular, bold o italic vía `fontFamily`) y alinea a la izquierda; lo que necesite tipografía de marca va en el base.
+3. Imprime en el base lo estático: título, código y versión, etiquetas ("Fecha:"), barras de sección y encabezados de columnas, con la tipografía y los colores de marca. El overlay solo usa Helvetica (regular, bold o italic vía `fontFamily`) y alinea a la izquierda salvo que declares `textAlign` con `maxWidth`; lo que necesite tipografía de marca va en el base.
 4. **Genera el base y el JSON con un script desde una sola definición de layout.** Así las X/Y del base y del JSON no se desalinean. Un generador en Python con `pymupdf` (fuentes TTF locales, `insert_image` para el membrete) puede escribir en la misma corrida:
    - el PDF base;
    - el JSON de overlays (convirtiendo `y` a origen abajo-izquierda);
@@ -236,7 +238,7 @@ Las condiciones de un overlay (`condition`) comparan el **value** guardado, no l
    - Para iterar, no envíes otra respuesta: ajusta el overlay con `forms_update_pdf_template` y usa **Abrir PDF** sobre la misma notificación en Gestión de Notificaciones.
    - Si no llega: `forms_list_notifications({ project_id, include_logs: true })` → `pdf_generation_status`.
 10. Pasa los `targets` a los destinatarios reales (`forms_update_custom_notification({ notification_id, targets })`, reemplazo completo) o borra la notificación de prueba.
-11. Reporta por DynamoSupport (skill `bugs-agent`) lo que el motor no hace. No lo tapes con contornos silenciosos.
+11. Reporta a soporte de Dynamo lo que el motor no hace. No lo tapes con contornos silenciosos.
 
 ---
 
@@ -245,10 +247,10 @@ Las condiciones de un overlay (`condition`) comparan el **value** guardado, no l
 - **Confiar en el Preview de la UI:** usa datos ficticios ("Opción seleccionada"); no refleja las etiquetas ni la longitud reales de los textos, ni qué grupos condicionales ocultará la respuesta real. La prueba es una notificación real, o **Abrir PDF** sobre una ya enviada. Reenviar respuestas para iterar solo llena el formulario de datos de prueba.
 - **Imprimir filas, números o grilla en el base para un repetidor:** salen siempre, aunque el formulario tenga 1 fila.
 - **Cerrar sin "Guardar" del formulario:** la plantilla y el base quedan solo en memoria (aplica a la UI; las tools MCP escriben directo).
-- **Poner títulos y etiquetas como overlays de texto fijo:** el overlay solo tiene Helvetica (con bold/italic por JSON), sin fuente de marca ni alineación; los títulos van en el base.
+- **Poner títulos y etiquetas como overlays de texto fijo:** el overlay solo tiene Helvetica (con bold/italic por JSON) y sin fuente de marca; los títulos van en el base.
 - **Dejar `textarea` sin `maxLength` acorde a la caja:** el texto termina encima de la sección siguiente. Ojo: en una prueba se guardó un texto de ~2.600 caracteres en un campo con `maxLength: 150`. Verifica que el límite se cumpla.
 - **Texto libre sin `maxWidth` ni `maxCharsPerLine`:** no pasa por el saneo de caracteres; un emoji puede hacer que ese overlay no se pinte (inferido, §2.4).
-- **Agregar `info_text` visibles o values "legibles" en radios para que el PDF muestre etiquetas:** ya no hace falta (#3982, cerrado el 2026-09-18). Ensucia el formulario, y cambiar values en uno con respuestas rompe filtros y datos.
+- **Agregar `info_text` visibles o values "legibles" en radios para que el PDF muestre etiquetas:** ya no hace falta (corregido el 2026-09-18). Ensucia el formulario, y cambiar values en uno con respuestas rompe filtros y datos.
 - **Escribir condiciones de overlay contra la etiqueta:** el texto impreso es la etiqueta, pero `condition` compara el value guardado.
 - **Usar la genérica para "cumplir" un formato de cliente:** A4, un campo por renglón, sin tablas.
 - **Crear la notificación con los destinatarios finales "para probar":** nace activa y manda correos reales en cada respuesta nueva. Empieza con tu casilla.
