@@ -1,6 +1,6 @@
 ---
 name: bugs-agent
-description: Use when something in Dynamo (DynamoForms, Dynamo Analytics, PQRS, Legal, Academy or the MCP connector) seems broken and the user wants to report it to Dynamo support. Covers telling a real defect apart from a permission, configuration or environment issue with read-only MCP checks (dynamo_session_status first), reproducing it without writing data, proposing the request type and severity of Dynamo's support policy (Crítica, Grave, Leve; Dynamo assigns the final one), writing a report an engineer can act on (context, steps, expected vs observed, scope, evidence), keeping passwords, tokens and personal data out of it, and sending it through the official channel (the Support Form in DynamoForms with the user's own login; the client's WhatsApp group when the form is not available, and to call the team about a critical case at any hour). For a zero-context agent helping a Dynamo client.
+description: Use when something in Dynamo (DynamoForms, Dynamo Analytics, PQRS, Legal, Academy or the MCP connector) seems broken and the user wants to report it to Dynamo support. Covers telling a real defect apart from a permission, configuration or environment issue with read-only MCP checks (dynamo_session_status first), reproducing it without writing data, proposing the request type and severity of Dynamo's support policy (Crítica, Grave, Leve; Dynamo assigns the final one), writing a report an engineer can act on (context, steps, expected vs observed, scope, evidence), keeping passwords, tokens and personal data out of it, and sending it to support (the official Support Form in DynamoForms with the user's own login; the client's WhatsApp group when the form is not available, and to call the team about a critical case at any hour). For a zero-context agent helping a Dynamo client.
 ---
 
 # bugs-agent — reportar un problema de Dynamo a soporte
@@ -164,7 +164,7 @@ Mostrale el reporte al usuario y esperá su **"sí"** antes de que lo envíe.
 
 ---
 
-## 6. Enviarlo por el canal oficial
+## 6. Enviarlo a soporte
 
 Según la Política de Soporte:
 
