@@ -1,6 +1,6 @@
 ---
 name: bugs-agent
-description: Use when something in Dynamo (DynamoForms, Dynamo Analytics, PQRS, Legal, Academy or the MCP connector) seems broken and the user wants to report it to Dynamo support. Covers telling a real defect apart from a permission, configuration or environment issue with read-only MCP checks (dynamo_session_status first), reproducing it without writing data, choosing the request type and severity of Dynamo's support policy (Crítica, Grave, Leve), writing a report an engineer can act on (context, steps, expected vs observed, scope, evidence), keeping passwords, tokens and personal data out of it, and sending it through the official channel (the Support Form in DynamoForms with the user's own login; WhatsApp group only to escalate a critical case; email as the formal fallback). For a zero-context agent helping a Dynamo client.
+description: Use when something in Dynamo (DynamoForms, Dynamo Analytics, PQRS, Legal, Academy or the MCP connector) seems broken and the user wants to report it to Dynamo support. Covers telling a real defect apart from a permission, configuration or environment issue with read-only MCP checks (dynamo_session_status first), reproducing it without writing data, proposing the request type and severity of Dynamo's support policy (Crítica, Grave, Leve; Dynamo assigns the final one), writing a report an engineer can act on (context, steps, expected vs observed, scope, evidence), keeping passwords, tokens and personal data out of it, and sending it through the official channel (the Support Form in DynamoForms with the user's own login; the client's WhatsApp group when the form is not available, and to call the team about a critical case at any hour). For a zero-context agent helping a Dynamo client.
 ---
 
 # bugs-agent — reportar un problema de Dynamo a soporte
@@ -65,8 +65,10 @@ descartaste y qué no pudiste verificar.
 
 ## 3. Tipo de solicitud y severidad
 
-La **Política de Soporte de Dynamo** clasifica cada caso así. Elegí con el
-usuario; él conoce el impacto en su operación.
+La **Política de Soporte de Dynamo** clasifica cada caso así. Con el usuario,
+que conoce el impacto en su operación, elegí una **propuesta**: la severidad
+final la asigna Dynamo al registrar el caso (el cliente puede pedir que se
+revise).
 
 **Tipo de solicitud:**
 
@@ -81,7 +83,7 @@ usuario; él conoce el impacto en su operación.
 
 | Severidad | Criterio |
 |---|---|
-| **Crítica** | No se puede usar y no hay alternativa, o hay sospecha de acceso indebido o fuga de datos. |
+| **Crítica** | No se puede usar y no hay alternativa, o hay sospecha de acceso indebido, fuga o pérdida de datos. |
 | **Grave** | Falla una función principal para muchos usuarios, pero hay una alternativa temporal. |
 | **Leve** | Menor, esporádica o estética. |
 
@@ -156,7 +158,7 @@ Desde cuándo: <fecha y hora aproximada> (¿antes funcionaba?)
       (por ejemplo "la respuesta del 3 de diciembre a las 10:15") en vez de copiarlo.
 - [ ] Ambiente, dónde, pasos, esperado y observado: los cinco están.
 - [ ] Un solo defecto.
-- [ ] Tipo y severidad acordados con el usuario.
+- [ ] Tipo y severidad propuestos, acordados con el usuario.
 
 Mostrale el reporte al usuario y esperá su **"sí"** antes de que lo envíe.
 
@@ -164,19 +166,23 @@ Mostrale el reporte al usuario y esperá su **"sí"** antes de que lo envíe.
 
 ## 6. Enviarlo por el canal oficial
 
+Según la Política de Soporte:
+
 | Canal | Cuándo |
 |---|---|
-| **Formulario de Soporte en DynamoForms** | Siempre: es la puerta de entrada oficial de todo caso. El usuario entra con **su propio usuario**, copia el título y el cuerpo, completa tipo, severidad y aplicativo, adjunta las capturas y envía. Recibe un número de ticket: que lo guarde. |
-| **Grupo de WhatsApp del cliente** | Solo para **escalar un caso Crítico** después de reportarlo, o para coordinar. No es un canal de reporte. Nunca datos sensibles ahí. |
-| **Correo** `info@dynamotech.co` | Si el usuario no puede entrar al Formulario de Soporte (por ejemplo, porque el problema es justamente que no puede iniciar sesión). |
+| **Formulario de Soporte en DynamoForms** | La puerta de entrada oficial de todo caso. El usuario entra con **su propio usuario** (el login lo identifica), pega el título y el cuerpo del reporte, completa lo que el formulario le pida, adjunta las capturas y envía. Recibe un número de ticket: que lo guarde. |
+| **Grupo de WhatsApp del cliente** | Si el usuario **no tiene disponible** el Formulario de Soporte (no lo ve o no puede entrar), manda ahí el mismo reporte: Dynamo lo registra en un ticket con la hora del primer aviso. Ante un caso **Crítico**, el usuario puede además **llamar** al equipo por ese grupo a cualquier hora. Nunca datos sensibles ni credenciales por WhatsApp. |
 
-- **Vos no hacés los clics** del formulario web: decile al usuario exactamente qué
-  campo completar con qué texto.
-- Si el usuario no encuentra el Formulario de Soporte en su DynamoForms, que se lo
-  pida a su administrador o a su contacto de Dynamo, y mientras tanto lo envíe por
-  correo.
+- **Vos no hacés los clics** en la web ni escribís en WhatsApp: le das al usuario el
+  texto listo para pegar y le decís dónde.
+- Los campos del formulario pueden cambiar: no los adivines. Pegá el reporte en
+  la descripción y, para lo demás, que el usuario elija lo que mejor describa el
+  caso. Si duda, que lo diga en la descripción.
+- El correo de Dynamo es, ante todo, el canal de Dynamo hacia el cliente
+  (respuestas y cierres), no el esperado para iniciar un reporte.
 - **No mandes el mismo caso por varios canales** "por las dudas": genera duplicados.
-  La excepción es escalar un Crítico por WhatsApp citando el número de ticket.
+  Si un caso ya reportado se vuelve Crítico, se avisa por WhatsApp citando el
+  número de ticket.
 
 ---
 
@@ -200,5 +206,5 @@ Mostrale el reporte al usuario y esperá su **"sí"** antes de que lo envíe.
 | Pegar la contraseña o un token en el reporte "para que prueben" | Queda expuesto y hay que cambiarlo. Soporte nunca lo necesita. |
 | Un reporte con tres problemas distintos | Se resuelve uno y los otros quedan en el aire. |
 | Título con la solución ("cambiar el filtro") | Quien corrige decide la solución; el reporte describe el síntoma. |
-| Enviar el caso por formulario, correo y WhatsApp a la vez | Tres tickets del mismo problema. |
-| Prometer un tiempo de solución | Los tiempos los fija la política y el contrato, no el agente. |
+| Enviar el caso por formulario y por WhatsApp a la vez | Dos tickets del mismo problema. |
+| Prometer un tiempo de solución o fijar la severidad final | Los tiempos los fijan la política y el contrato, y la severidad la asigna Dynamo. |
