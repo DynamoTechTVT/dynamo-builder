@@ -1,5 +1,5 @@
 # gitleaks — escaneo de secretos en los commits de cada PR (job `secrets-scan` de .github/workflows/ci.yml).
-# Sustituto de GitHub Secret Protection (decisión de Daniel, sweep 2026-10-25, track H).
+# Sustituto de GitHub Secret Protection (decisión del equipo, 2026-10-25).
 # Binario MIT con versión y sha256 fijos en el workflow; NO `gitleaks-action` (exige licencia para orgs).
 #
 # Reglas: todas las de gitleaks por defecto. Medido sobre el historial completo (57 commits): 0 aciertos, así que no

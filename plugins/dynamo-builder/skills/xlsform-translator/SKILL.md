@@ -1,6 +1,6 @@
 ---
 name: xlsform-translator
-description: Use when reading, inventorying or translating XLSForm spreadsheets (ODK, KoBo, Smap, KontrolID/KID; relevant, calculation, constraint, choice_filter, pulldata, search()) into DynamoForms schema drafts (29 component types in PROD), for one form or a batch of hundreds. Covers dialect detection, the type-to-component catalog (barcode is native, read or master mode), XPath translation (conditionalDisplay, compiled flags, calculation, conditional, anchored regex, blockingRules, membershipRules, clearWhenHidden, repeat_count), what the server enforces versus the browser, external references mapped to master forms plus shared_resources with a build order, per-client policies, and the bundled script scripts/xlsform_translate.py (stdlib + openpyxl) that writes inventory, source graph, clean schema, trace, warnings and decisions; also the KID XForm XML path (extract-schema.mjs, xform-parser.mjs). Building the form is forms-builder; loading legacy data is forms-legacy-migration. For a zero-context agent.
+description: Use when reading, inventorying or translating XLSForm spreadsheets (ODK, KoBo, Smap, KontrolID/KID; relevant, calculation, constraint, choice_filter, pulldata, search()) into DynamoForms schema drafts (29 component types in PROD), for one form or a batch of hundreds. Covers dialect detection, the type-to-component catalog (barcode is native, read or master mode), XPath translation (conditionalDisplay, compiled flags, calculation, conditional, anchored regex, blockingRules, membershipRules, clearWhenHidden, repeat_count), what the server enforces versus the browser, external references mapped to master forms plus shared_resources with a build order, per-client policies, and the bundled script scripts/xlsform_translate.py (stdlib + openpyxl) that writes inventory, source graph, clean schema, trace, warnings and decisions; and what to do when only the KID XForm XML exists. Building the form is forms-builder; loading legacy data is coordinated with Dynamo. For a zero-context agent.
 ---
 
 # xlsform-translator — leer, sistematizar y traducir XLSForms a DynamoForms
@@ -16,9 +16,9 @@ Tres skills, tres responsabilidades — no se pisan:
 
 | Tema | Skill dueña |
 |---|---|
-| Leer el XLSForm, clasificarlo, traducir tipos/expresiones/lookups a un borrador de schema; inventario y grafo de un lote; camino XForm XML de KID (`extract-schema.mjs`, `lib/xform-parser.mjs`) | **esta** (`xlsform-translator`) |
+| Leer el XLSForm, clasificarlo, traducir tipos/expresiones/lookups a un borrador de schema; inventario y grafo de un lote; qué revisar de un borrador nacido del XForm XML de KID (§11) | **esta** (`xlsform-translator`) |
 | Qué se puede construir en DynamoForms y cómo (tools `forms_*`, los 29 tipos en PROD, PK, maestros, shared_resources, verificación) — el **destino** | `forms-builder` |
-| Mover **datos** históricos (registros, adjuntos, bajas) del legado a forms que ya existen | `forms-legacy-migration` |
+| Mover **datos** históricos (registros, adjuntos, bajas) del legado a forms que ya existen | Migración de datos coordinada con Dynamo (`forms-builder` §4.14) |
 
 **Esta skill es de infraestructura compartida: cero datos de un cliente.** Todos los ejemplos
 son sintéticos (los genera `scripts/tests/fixtures.py`). El XLS real de un cliente nunca se
@@ -156,13 +156,13 @@ identidad antes de escribir: `dynamo_session_status({})` (no resuelve el `projec
 - **El servidor resuelve `dynamicContent` de un `info_text` solo en un caso acotado:** la clave llega
   **ausente**, el `info_text` alimenta un derivado o es la PK, y el interruptor
   `info_text_dynamic_server_recompute` (con allowlist por form, vacía = todos) está encendido. Según
-  `main`, en PROD está encendido solo para la allowlist (form ESM «Novedad de clase», #18117); hay
+  `main`, en PROD está encendido solo para una allowlist corta de formularios; hay
   además un subflag `info_text_dynamic_repeater` (apagado). Nunca pisa un valor presente y no soporta `operation:"label"` ni `isImage`. Para cualquier otro
   form, un envío por MCP/API debe mandar ese valor ya resuelto si un
   derivado lo lee.
 - **`barcode` nativo en PROD:** lee códigos 1D y QR (§3.1.1). El script emite `text` + `D_BARCODE`; el
   componente nativo se aplica a mano con el dueño.
-- El script **no lee XForm XML** (el camino de KID sin XLS es `extract-schema.mjs`, §11).
+- El script **no lee XForm XML** (el camino de KID sin XLS está en §11).
 - **KoBo** (`begin_kobomatrix`, `begin_score`, `begin_rank`) y **Survey123** (`esri:*`): se
   detectan y se avisan, no se traducen. No hay un XLS KoBo real verificado todavía.
 
@@ -394,7 +394,7 @@ No existe "solo lectura" genérico para un campo de captura.
 - `options: [{label, value}]`. **`value` es una política por cliente** (`D_OPTION_VALUE`):
   - `name` (default): lo que guardan ODK Central y KoBo; ideal sin histórico.
   - `label`: **KID devuelve el label** de la opción en `/api/v1/data`, no el name. Si después se
-    va a cargar histórico de KID con `forms-legacy-migration`, `label` evita traducir valores.
+    va a cargar histórico de KID, `label` evita traducir valores.
   - `slug`: `slug(label)` con `_`.
   Las comparaciones de `relevant`/`required`/`constraint` contra opciones se traducen con la
   misma política (con `label`, `${x} = 'si'` → `equals "Sí"`).
@@ -425,7 +425,7 @@ Semántica ODK que importa: `regex()` es match **completo**; vacío no es 0 en a
 |---|---|---|
 | `conditionalDisplay` (campo o grupo) y `blockingRules[]` | `{conditions:[{controlledBy, showWhen, value}], conditionsLogic:"AND"\|"OR"}` — **plano**, sin anidar | `equals not-equals contains not-contains not-empty is-empty greater-than less-than all-selected not-all-selected` |
 | `conditional.branches[].condition` | `{fieldId, operator, compareValue}`; primera rama que matchea gana; `defaultValue` | `equals not-equals contains not-empty greater-than less-than gte lte in` (**orden solo numérico**: una fecha nunca matchea) |
-| `calculation` | `{operation, operands[{type:"field",fieldId}\|{type:"static",value}], decimalPlaces?, diffUnit?}` | `add subtract multiply divide datediff timediff timediff_previous` (esta última, solo servidor: intervalo contra la respuesta anterior de la misma partición, #17297; sin equivalente XLSForm, el script no la emite) |
+| `calculation` | `{operation, operands[{type:"field",fieldId}\|{type:"static",value}], decimalPlaces?, diffUnit?}` | `add subtract multiply divide datediff timediff timediff_previous` (esta última, solo servidor: intervalo contra la respuesta anterior de la misma partición; sin equivalente XLSForm, el script no la emite) |
 | `dataSource.filters[]` | `{field, operator, source:"static"\|"dynamic", value?\|dependsOn?, logic?}` | `eq neq array_contains is_empty is_not_empty` |
 | `dynamicContent.dataSources[].operation` | — | `count list first last max min value label` |
 
@@ -680,7 +680,7 @@ Ejemplo verificado (fixture de 3 forms): `waves = [{wave:0, forms:["s10-20"], ma
 - **Respuestas que nacen solas por fecha** (visitas periódicas, cobros, agenda): ninguna construcción
   XLSForm lo expresa. Si el proceso del cliente lo necesita es una regla programada (motor M1, lo que
   en el producto se llama «formularios automáticos»: `forms_set_schedule_rule`, `forms-builder` §4.13),
-  fuera del traductor. No es `ops_automation_*`, que pertenece al board de ops.
+  fuera del traductor. No es `ops_automation_*`, que pertenece al planner de Ops de Dynamo.
 
 ---
 
@@ -923,32 +923,15 @@ El script se autovalida y marca `schema_valido = no` + exit 1 si encuentra:
 
 ---
 
-## 11. Camino KID sin XLS: `extract-schema.mjs` + `lib/xform-parser.mjs` (forms-dynamo)
+## 11. Camino KID sin XLS
 
-Cuando el cliente **no** entrega el XLS pero el form vive en KontrolID, el pipeline de
-`forms-legacy-migration` tiene una etapa 0.5 que baja la definición:
+Cuando el cliente **no** entrega el XLS pero el form vive en KontrolID, la definición se puede
+bajar como XForm XML (`GET <host>/formXML?key=<sourceFormId>`, ident KID `s<proj>_<survey>`, con la
+credencial del cliente en KID). Dynamo tiene un extractor interno para ese camino: si lo
+necesitás, pedíselo. Si recibís un borrador nacido del XForm, revisá a mano estos puntos, que el
+XML traduce peor que este script:
 
-```bash
-cd <forms-dynamo>/scripts/legacy-migration
-node extract-schema.mjs --config configs/<cliente>-kid.<env>.json [--only <slug>] [--lang <idioma>]
-```
-
-- Hace `GET <host>/formXML?key=<sourceFormId>` (ident KID `s<proj>_<survey>`) con la misma
-  credencial Basic del pipeline de datos; falla si la respuesta no trae `<model>`/`<h:body>`.
-- Escribe `runs/<cliente>-<env>/schema-drafts/<slug>.json` (+ `<slug>.warnings.json`). Nunca
-  escribe en DynamoForms.
-- Si hay bronze cacheado (`extract.mjs` corrido antes), agrega la **contraprueba
-  `diffDraftVsBronze`**: valores usados en los datos reales que el catálogo vigente no declara
-  (versiones viejas del form, o valores libres) y columnas del bronze sin nodo en el XForm. Es el
-  detector de un `mapValues` incompleto en la carga de datos.
-
-**Limitaciones del parser v1 que tenés que corregir a mano** (desde 2026-10-07, commit `96b8d3a3`,
-ya traduce bien `time`, `geopoint` → `location`, upload no imagen → `file_single`,
-`today()`/`now()` → `date`/`time` con `defaultToNow`, `acknowledge` → `checkbox` "Confirmo"/`OK`, y
-avisa el tope de repeat 100; para las que siguen, este script Python ya las hace bien: usalo como
-referencia):
-
-| `xform-parser.mjs` hoy | Correcto |
+| Suele venir así desde el XForm | Correcto |
 |---|---|
 | `calculate` distinto de `today()`/`now()` → `calculation` | según la expresión (§4.4) |
 | `select1` → siempre `select` | radio/select (`D_SELECT_WIDGET`) |
@@ -957,7 +940,6 @@ referencia):
 | grupos anidados planos sin combinar `relevant` | §6 |
 | claves de traza (`sourceRef`, `kidField`, `sourceAppearance`, `linkedSource`, `sourceBindType`, `repeatCountExpr`) **dentro** del componente | quitarlas antes de crear: el MCP las guardaría |
 | `search('linked_…')` se reconoce, `search('csv')` no | toda `search()` es dataSource (§5) |
-| avisos como strings libres | — |
 
 Si podés conseguir el XLS (Smap permite descargar la plantilla desde la consola de
 administración — ◐ no verificado en KID), preferí este script: el XForm XML pierde `role::`,
@@ -993,8 +975,8 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
    Mirá lo guardado con `forms_list_form_responses`. Si un derivado lee un `info_text` dinámico y
    enviás por MCP, mandá ese valor resuelto (§0.3).
 10. **Acceso, PK, notificaciones, PDF:** con `forms-builder` (no salen del XLS).
-11. **Producción:** recién con QA validado y orden del dueño; replicar en el proyecto PROD (o
-    promoción de proyecto con `forms-legacy-migration` si además hay datos).
+11. **Producción:** recién con QA validado y orden del dueño; replicar en el proyecto PROD (si
+    además hay datos, la migración se coordina con Dynamo).
 12. **Cerrá avisando** qué quedó manual: avisos `blocker` aceptados, typos del XLS no
     corregidos, PDF de Smap (`pdf*`) para `forms-pdf-builder`, `role::` sin equivalente.
 
@@ -1019,8 +1001,8 @@ administración — ◐ no verificado en KID), preferí este script: el XForm XM
    envío real de un consumidor por maestro.
 8. **Diff entre corridas:** la salida es determinística — versioná `<dir>/vN` y diffeá para ver
    qué cambió al ajustar la política o el XLS.
-9. **Producción** solo con QA validado y orden explícita; si además hay datos históricos, pasá a
-   `forms-legacy-migration`.
+9. **Producción** solo con QA validado y orden explícita; si además hay datos históricos, la
+   migración se coordina con Dynamo.
 
 ---
 
