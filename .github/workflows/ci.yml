@@ -1,10 +1,10 @@
 name: CI
 
-# Gate mínimo de PR (sweep de seguridad 2026-10-25, track H, CS-24). Este repo no tenía ningún workflow: hoy el único
+# Gate mínimo de PR (2026-10-25). Este repo no tenía ningún workflow: hoy el único
 # chequeo es el escaneo de secretos. Cuando se sumen más jobs (tests de scripts, lint), entran al `needs` de `ci-gate`,
 # que es el check pensado para exigirse en `qa` y `main`.
 #
-# gitleaks: sustituto de GitHub Secret Protection (decisión de Daniel). El BINARIO (MIT) con versión fija y sha256
+# gitleaks: sustituto de GitHub Secret Protection (decisión del equipo). El BINARIO (MIT) con versión fija y sha256
 # verificado, NO `gitleaks-action` (exige licencia de pago para organizaciones). Reglas y allowlist: `.gitleaks.toml`.
 # Escanea solo `base..head` del PR: ~15 s de trabajo real, 1 min facturado por PR (mínimo por job). Sin secrets ni
 # `environment`: solo el GITHUB_TOKEN de solo lectura del checkout.

@@ -22,11 +22,11 @@ DB (`run_widget_query` / `preview_widget_query`). Todo lo que hacés con estas
 tools es **escribir y ejecutar ese documento**.
 
 **No existe un ADR único equivalente al "Dynamo Builder" (ADR-20) de forms.**
-La doctrina de autoría de analytics está repartida, y estas son las fuentes que
-sistematiza este documento (registro central histórico `ops-dynamo/docs/adr/`; los ADR vigentes de analytics viven en
-`Contextos/apps/productos/analytics-dynamo/adrs/`, `canonicos/` + `personalizados/`, fuente única):
+La doctrina de autoría de analytics está repartida en varias decisiones de producto de Dynamo (ADR). Esta
+skill las resume; los números sirven para reconocerlas cuando aparecen en un mensaje de error o en la
+descripción de una tool:
 
-| ADR central | Qué fija |
+| ADR | Qué fija |
 |---|---|
 | **ADR-0090** | Catálogo de componentes CERRADO: una cara nueva del mismo dato es una `style.variant`, **no** un tipo nuevo |
 | **ADR-0151** | El catálogo se parte en **MOTORES** (tipos que el gate SQL discrimina) y **PRESETS** (entradas del drawer); `distribution-pie`/`numeric-stats` dejan de ser tipos |
@@ -39,7 +39,7 @@ sistematiza este documento (registro central histórico `ops-dynamo/docs/adr/`; 
 | **ADR-0147** | El canje de `source:"attachment"` vive en el sidecar `server/` de analytics, que firma su propio User Delegation SAS sobre el storage de forms |
 | **ADR-0039** | RLS deny-all sin `FORCE` en `analytics.*` |
 | **ADR-0019** | Frontera Forms↔Analytics: Forms provee `has_analytics` + handoff; Analytics es dueña del tablero |
-| **ADR-0149** | Acceso: herencia de roles de Forms (se LEE, nunca se copia) y grano doble proyecto/dashboard. **Sus grupos propios y el grant a persona se revirtieron** (#4889, migración 503; #4987, migración 561): hoy el acceso es solo por rol de Forms |
+| **ADR-0149** | Acceso: herencia de roles de Forms (se LEE, nunca se copia) y grano doble proyecto/dashboard. **Sus grupos propios y el grant a persona se revirtieron**: hoy el acceso es solo por rol de Forms |
 | **ADR-0148** | Modelo de seguridad del modo público: 5 capas, doble acknowledgment, acto humano |
 | **ADR-0041 / ADR-0101** | El MCP **actúa como el usuario** (cero service-role) y **falla cerrado** |
 | **ADR-0060** | Prefijo `analytics_` obligatorio en toda tool |
@@ -47,15 +47,13 @@ sistematiza este documento (registro central histórico `ops-dynamo/docs/adr/`; 
 | **ADR-0168** | Matriz real: `query.group_by` sobre dos campos |
 | **ADR-0044 / ADR-0008** | El whitelabel lo hereda de la **organización**, no lo define el tablero |
 
-> ⚠️ Los comentarios del código de `mcp/src/` citan la numeración **local
-> pre-consolidación** de analytics (ej. "ADR-0020" = modo público, "ADR-0021" =
-> acceso, "ADR-0023" = motores y presets). El mapeo viejo → central está en
-> `analytics-dynamo/docs/archive/adr-preconsolidacion/README.md`. Cuando leas un
-> número en un comentario de código, traducilo antes de citarlo.
+> ⚠️ Algunos mensajes y descripciones de tools citan una numeración **vieja** de
+> estas decisiones (ej. "ADR-0020" = modo público, "ADR-0021" = acceso,
+> "ADR-0023" = motores y presets). Ante la duda, guiate por el tema, no por el número.
 
 **Esta skill es de infraestructura compartida — cero contenido de un cliente
 puntual.** Cualquier caso de negocio (nombres de proyecto, `field_key` reales,
-tableros de un cliente) va en los docs del repo, nunca acá. Los ejemplos de spec
+tableros de un cliente) va en la documentación de tu propio proyecto, nunca acá. Los ejemplos de spec
 de este documento son genéricos.
 
 **Versión de referencia (2026-10-12, `origin/main` = PROD):** analytics-mcp
@@ -66,17 +64,17 @@ analytics-dynamo `main` 91c298f1, forms-dynamo `main` d3c83444, mcp-dynamo `main
 (`dynamo_session_status` → `versiones`), lo que cambió entre una y otra lo
 confirmás con `analytics_get_spec_format`, no de memoria.
 
-**Actualización 2026-11-03 (ola Sprint 14 C, PROD):** el gateway sirve analytics-mcp **0.105.19** y forms-mcp
-1.53.45. Lo nuevo de esta ola está en §3.4
+**Actualización 2026-11-03 (PROD):** el gateway sirve analytics-mcp **0.105.19** y forms-mcp
+1.53.45. Lo nuevo de esa versión está en §3.4
 (`inherited_from` y el orden de resolución de `inherited_columns` en `source:"tasks"`) y §4.6 (presencia con la
 identidad dentro de un repetidor).
 
-**Actualización 2026-11-18 (auditoría de fábrica S14/S15).** Versiones verificadas en los lockfiles de
+**Actualización 2026-11-18.** Versiones verificadas en los lockfiles de
 `mcp-dynamo`: gateway PROD (`main`) sirve analytics-mcp **0.105.22**; gateway QA (`qa`), **0.105.24**. En el repo
 `analytics-dynamo` `main`, `EXPECTED_TOOL_COUNT = 74` (`mcp/src/tools/__tests__/surface.test.ts`): suma 12 tools
 de consola TX (antes 3) y 6 de carpetas de tableros. El gateway excluye las mismas 3 que en 0.73.0
 (`analytics_session_status` y las 2 `analytics_pbix_*`, `manifest.ts` de `mcp-dynamo`), o sea 71 por aritmética:
-**el conteo servido no se midió en vivo**; mídelo en tu sesión (`ToolSearch("analytics_")`). Lo nuevo de esta ola está en §4.9 (consola TX completa,
+**el conteo servido no se midió en vivo**; mídelo en tu sesión (`ToolSearch("analytics_")`). Lo nuevo de esa versión está en §4.9 (consola TX completa,
 `include_inactive`, `tx_active`), §4.8 (costo de `analytics_get_dashboard_publish_state`) y el mapa `geo`
 (`query.record_load`, §7.13). El resto del documento se corrigió el 2026-11-18 contra `origin/main` de analytics-dynamo
 (analytics-mcp 0.105.22 PROD / 0.105.24 QA).
@@ -103,9 +101,7 @@ acceso-lectura + 5 acceso-escritura + 3 publicación + 3 consola tx + 2 pbix; lo
 fija `EXPECTED_TOOL_COUNT = 57` en `mcp/src/tools/__tests__/surface.test.ts`) y el
 gateway sirve **54**: excluye las 2 `analytics_pbix_*` (stdio-only, ADR-0057) y
 `analytics_session_status` (reporta el archivo de sesión LOCAL del proceso stdio,
-que en el gateway no existe — su reemplazo es `dynamo_session_status`). El
-comentario de `mcp/src/tools/index.ts` ("58 tools") y el `CLAUDE.md` y
-`mcp-analytics.md` de Contextos ("59 / 56") están desactualizados. **Ojo con la
+que en el gateway no existe — su reemplazo es `dynamo_session_status`). **Ojo con la
 lista que cachea tu cliente:** puede ir atrás del servidor (el 2026-10-12 el
 conector de PROD todavía listaba `analytics_revoke_dashboard_group_access`,
 retirada en 0.72.0). Confirmá `dynamo_session_status` → `versiones.analytics` y, si
@@ -123,7 +119,7 @@ superficie real de tu sesión, no la de un doc.**
 | Presencia (3) | `analytics_set_presence_config`, `analytics_get_dashboard_presence_config`, `analytics_get_dashboard_presence_detail({dashboard_id, limit?, scope?})` | Única fuente `live` (sin drift) del producto. |
 | Branding (1) | `analytics_get_dashboard_branding` | **Solo lectura.** El whitelabel es de la organización (ADR-0044); lo único editable por tablero es `spec.theme`. |
 | Acceso — lectura (6) | `analytics_list_dashboard_principals`, `analytics_list_dashboard_grantable_roles`, `analytics_list_dashboard_inherited_readers`, `analytics_list_project_dashboards_grants`, `analytics_list_project_member_candidates`, `analytics_list_project_dashboards_grantable_principals` | Las 3 `list_project_*` exigen `analytics.can_admin_project_access` (global-admin, o project-admin con el entitlement); las 3 `list_dashboard_*` exigen admin del dashboard. Un dashboard-admin que no es project/global-admin recibe `forbidden` en las 3 de proyecto. |
-| Acceso — escritura (6) | `analytics_grant_dashboard_role_access`, `analytics_revoke_dashboard_role_access`, `analytics_grant_project_dashboards_access`, `analytics_revoke_project_dashboards_access`, `analytics_set_dashboard_inherit_form_roles` (las 5 en `access-write.ts`) y `analytics_revoke_dashboard_access` (en `write.ts`: solo limpia grants directos a persona que quedaron de antes) | El acceso se da **solo por rol de Forms** (#4889, #4987). **Ninguna otorga `admin`**: admin = project-admin, global-admin o un grant directo viejo de nivel admin (R13, R14). `principal_type` de las de proyecto acepta solo `"role"`. |
+| Acceso — escritura (6) | `analytics_grant_dashboard_role_access`, `analytics_revoke_dashboard_role_access`, `analytics_grant_project_dashboards_access`, `analytics_revoke_project_dashboards_access`, `analytics_set_dashboard_inherit_form_roles` (las 5 en `access-write.ts`) y `analytics_revoke_dashboard_access` (en `write.ts`: solo limpia grants directos a persona que quedaron de antes) | El acceso se da **solo por rol de Forms**. **Ninguna otorga `admin`**: admin = project-admin, global-admin o un grant directo viejo de nivel admin (R13, R14). `principal_type` de las de proyecto acepta solo `"role"`. |
 | Publicación — solo lectura (3) | `analytics_get_dashboard_publish_state`, `analytics_list_dashboard_affected_links`, `analytics_get_dashboard_link_audit` | Publicar/rotar/revocar **no tienen tool a propósito** — ver gaps. |
 | Consola de transacciones (12) | `analytics_list_tx_scope`, `analytics_get_org_tx_summary`, `analytics_get_project_tx_summary` (las dos de resumen son legado) · consumo v2: `analytics_get_project_tx_usage`, `analytics_list_tx_usage_rows`, `analytics_list_tx_usage_all`, `analytics_get_tx_plan`, `analytics_list_tx_plans`, `analytics_set_tx_plan`, `analytics_end_tx_plan`, `analytics_close_tx_month`, `analytics_reopen_tx_month` | Capa 1 del producto (ADR-0023): volumen, no tableros. Detalle y gates en §4.9. La tabla de arriba cuenta 3 porque es de 0.73.0. |
 | Legacy (1) | `analytics_set_field_config` | **[DEPRECADO]** — falla con `legacy_field_config_retired` si el dashboard ya tiene spec. |
@@ -164,8 +160,8 @@ usuario y, si hace falta, que lo resuelva un humano desde la UI):
   `analytics_delete_dashboard_access_group`,
   `analytics_add_dashboard_access_group_member`,
   `analytics_remove_dashboard_access_group_member`) y
-  `analytics_grant_dashboard_group_access` (retiradas en 0.24.0, #4889), y
-  `analytics_revoke_dashboard_group_access` (0.72.0, #4987, migración 561). Si tu
+  `analytics_grant_dashboard_group_access` (retiradas en 0.24.0), y
+  `analytics_revoke_dashboard_group_access` (0.72.0, migración 561). Si tu
   cliente todavía las lista, es una lista vieja.
 - **Lo que `source:"tasks"` no expone de una tarea:** el título, la descripción,
   la fecha de inicio, el responsable cuando es un usuario del proyecto
@@ -207,7 +203,7 @@ releé el recurso antes de reintentar sin llave.
 
 ### 1.1 El catálogo es cerrado — y esa es la parte importante (ADR-0090, ADR-0151)
 
-Daniel lo puso así: *"no es crear y crear widgets, es montar motores
+La decisión de producto lo pone así: *"no es crear y crear widgets, es montar motores
 parametrizables que me permitan reutilizar… muy powerbi-mindset pero mejor"*.
 
 La consecuencia práctica para vos: **cuando el pedido es "quiero que se vea
@@ -306,7 +302,7 @@ Qué agrega cada versión (fuente: el `description` del propio JSON-Schema):
 |---|---|
 | `1.0` | Catálogo original: `metric`, `presence`, `presence_detail`, `branding`, `none` |
 | `1.1` | `timeseries`, `measure`, `query.filters` estáticos, `time_range`, `filter_bar`, `drill`, `interactions` |
-| `1.2` | Modelo de datos: `query.dataset` (alias), `source:"calc"` con `operands`/`expr`, `agg:"avg"` en operandos de calc, `source:"rows"` + tipo `data-table`, timeseries multi-serie + tipo `column-chart`, `group_by` (matriz), `column_by` (matriz de suma, #19058), `source:"tasks"` (§3.4) |
+| `1.2` | Modelo de datos: `query.dataset` (alias), `source:"calc"` con `operands`/`expr`, `agg:"avg"` en operandos de calc, `source:"rows"` + tipo `data-table`, timeseries multi-serie + tipo `column-chart`, `group_by` (matriz), `column_by` (matriz de suma), `source:"tasks"` (§3.4) |
 | `1.3` | Hereda 1.2 y suma tipo `map` con `source:"geo"`, y `source:"attachment"` para `image` ligada. **El `description` del root solo nombra esas dos capacidades, pero otras claves gatean en `"1.3"` también:** `source:"ledger"` (§3.2), `metric.union` (≤ 3 datasets; con él `union[].sign`, y el mismo alias en dos miembros solo con `sum_by_category` y tupla `(dataset, field_key, group_by, column_by)` distinta — §4.12) y, del `filter_bar`, `slicers[].hidden` e `invert` (mig. 310), `compose` y `control:"year_dropdown"` (335), `control:"date_hierarchy"` (385), `relation_filter` (473), `native_dataset` (488), `period_cut` con `periods`/`period_modes`, `dataset_const`/`dataset_no_equivalent` (517/518) y `weekday_map` (554). No se inventó un `"1.4"` a propósito. Si vas a usar una de esas claves, confirmala con `analytics_get_spec_format` antes de escribirla |
 | `2.0` | Hereda 1.3. **Su ÚNICA diferencia de forma es que la colección se llama `components` en vez de `widgets`** (ADR-0089) |
 
@@ -584,10 +580,10 @@ clase de defecto que esta organización ya cometió. Un grant de proyecto es una
 toman `level ∈ {viewer, contributor}` y rechazan `admin` con un error propio
 (`project_grant_admin_not_allowed`, `role_grant_admin_not_allowed`). **No existe
 grant a persona:** `analytics_grant_dashboard_access` y
-`analytics_invite_dashboard_by_email` se retiraron (#4889). Para ser admin de un
+`analytics_invite_dashboard_by_email` se retiraron. Para ser admin de un
 dashboard hay que ser project-admin (`auth_add_project_member` con `is_admin:true`,
 que solo puede hacer un global-admin) o global-admin. Los grants directos a
-persona que quedaron de antes de #4889 siguen contando, con su nivel, en
+persona que quedaron de antes del retiro siguen contando, con su nivel, en
 `analytics.dashboard_role`.
 
 Publicar (`can_publish_dashboard`) lo puede un global-admin, un project-admin o
@@ -621,8 +617,8 @@ Los roles de Forms se **LEEN** de `public.roles` en el momento de la pregunta:
 sin job, sin tabla espejo, sin drift. Se crean y se asignan en Forms:
 `forms_create_project_role`, `forms_set_user_role` (membresía) y
 `forms_set_form_role` (rol ↔ form, que alimenta la herencia). Los grupos propios
-de Analytics (`analytics.access_groups`) se retiraron (#4889) y se dropearon con
-sus tablas (#4987, migración 561): no hay forma de crearlos.
+de Analytics (`analytics.access_groups`) se retiraron y se dropearon con
+sus tablas (migración 561): no hay forma de crearlos.
 
 Ninguna tool de acá da de alta usuarios ni da entitlement: eso es auth
 (`auth_add_project_member`, `auth_set_project_app`, `auth_set_app_access`).
@@ -696,7 +692,7 @@ control visible que no hace nada.
   `sum_by_category` con `column_by` (el saldo de inventario, §4.12). Al revés,
   `metric_type:"sum_by_category"` **exige** `group_by` — sin él nada lo
   distinguiría de `sum`.
-- **`metric.column_by` (matriz de suma, #19058)**: segunda dimensión de
+- **`metric.column_by` (matriz de suma)**: segunda dimensión de
   `sum_by_category`, payload `{"<group_by>": {"<column_by>": total}}`. Tiene que
   ser distinto de `group_by` y de `field_key`; es excluyente con
   `count_field_key`, `resolve_label`, `compare_field_key`, `group_resource`,
@@ -854,8 +850,8 @@ nótese que `entregado` **no declara `dataset`**: la ausencia ES el primario:
 }
 ```
 
-Y por componente, `"interactions": { "emit": true, "listen": true }`. Quién emite
-(#7491): `metric` con `distribution`/`sum_by_category` emite por default y otro
+Y por componente, `"interactions": { "emit": true, "listen": true }`. Quién emite:
+`metric` con `distribution`/`sum_by_category` emite por default y otro
 `metric_type` necesita `emit:true` (y el servidor solo acepta el campo que emite si
 además es slicer); `timeseries` necesita `emit:true` y la serie tiene que estar
 definida por exactamente 1 filtro `eq` de 1 valor, sin `dataset`; `geo` necesita
@@ -905,7 +901,7 @@ completar) no es acá: eso es `forms_list_tasks` / `forms_submit_task_response`.
 | Clave | Regla |
 |---|---|
 | `columns` | 1..12 únicas. Cada una es: una columna propia del vocabulario cerrado `task_id`, `status`, `priority`, `due_date`, `created_at`, `completed_at`, `is_overdue`, `assigned_email`, `assigned_role`, `source_form_id`, `template_id`, `assigned_user`, `source_form_title`, `template_title`; un alias de `inherited_columns[].as`; o `count` (solo con `group_by`). Cualquier otro token es `invalid_spec`. |
-| `inherited_columns` | ≤ 8 `{as, target_field_id}`. `as` no puede chocar con una columna propia ni con `count`. Cada alias se resuelve **en orden** (analytics #14780, PROD 2026-11-03, analytics-mcp 0.105.19): (1) la respuesta propia de la tarea; (2) la versión activa del mismo registro de origen (PK lógica); (3) la respuesta de origen aunque esté inactiva. El paso 1 se enciende cuando forms proyecte `form_response_id` (#14816); mientras tanto rigen 2 y 3. Las tareas cerradas ya no pierden sus columnas heredadas. |
+| `inherited_columns` | ≤ 8 `{as, target_field_id}`. `as` no puede chocar con una columna propia ni con `count`. Cada alias se resuelve **en orden** (PROD 2026-11-03, analytics-mcp 0.105.19): (1) la respuesta propia de la tarea; (2) la versión activa del mismo registro de origen (PK lógica); (3) la respuesta de origen aunque esté inactiva. El paso 1 se enciende cuando forms proyecte `form_response_id`; mientras tanto rigen 2 y 3. Las tareas cerradas ya no pierden sus columnas heredadas. |
 | `inherited_from` | Columna propia nueva: de dónde salió el valor heredado de la fila, `"task_response"` \| `"origin_active"` \| `"origin_inactive"` \| `null`. Vale en `columns`, `group_by` y en `filters` (solo `eq`/`in`). Útil para auditar qué filas leen un origen ya dado de baja. |
 | `group_by` | Modo agregado: 1..4 columnas propias o alias. Con `group_by`, `columns` tiene que ser **exactamente** `group_by` + `"count"` (y sin `group_by`, `count` es `invalid_spec`); `order_by` prohibido; los grupos salen por conteo descendente. |
 | `filters` | ≤ 8. `field` solo columna propia o alias. `gte`/`lte` prohibidos; `between` solo sobre `due_date`, `created_at` o `completed_at` (`YYYY-MM-DD`, sobre la fecha en UTC). Usá solo `eq`, `neq`, `in`, `not_in`, `is_null`, `not_null` y `between`: el compilador de tareas no implementa otros operadores y los evalúa como falso (el componente sale vacío). `eq` y `neq` miran solo el primer valor: para varios, `in` / `not_in`. |
@@ -966,7 +962,7 @@ Agregado (conteo por estado y sede):
 - El envelope trae `page` y `has_more` como `rows`; `analytics_run_widget_query`
   sirve siempre la página 0.
 - **Las tareas que no nacieron no aparecen.** Una respuesta cargada con
-  `skip_notifications:true` (cargas masivas, `forms-legacy-migration`) o escrita
+  `skip_notifications:true` (cargas masivas o migraciones de datos) o escrita
   por una cascada no crea tareas; una regla programada antes de su `tasks_from`
   tampoco. Estos tres casos no dejan rastro en `forms_list_task_template_skips`:
   el disparador sale antes de evaluar la plantilla. Confirmalos por el origen de la
@@ -1227,7 +1223,7 @@ lookup contra un maestro), `invalid_breakdown_column` / `invalid_name_column`
 (esa columna no existe en la tabla del `shared_resource`), `invalid_place_field`.
 `name_columns` se concatena con espacio en el orden dado.
 
-**Identidad dentro de un repetidor (analytics #14787, PROD 2026-11-03):** si el campo de identidad está dentro
+**Identidad dentro de un repetidor (PROD 2026-11-03):** si el campo de identidad está dentro
 de un repetidor, la presencia cuenta a **todas** las personas del envío. Evento y lugar se toman de la fila 0
 si están fuera del repetidor, o de la misma fila si están dentro. Una persona repetida en el mismo envío no
 cuenta doble.
@@ -1346,7 +1342,7 @@ publicar.
 
 ### 4.9 Consola de transacciones (capa 1, ADR-0023)
 
-Otro producto dentro del mismo dominio (ADR: `Contextos/apps/productos/analytics-dynamo/adrs/personalizados/consumo-tx-medidor-facturable.md`): mide **volumen de plataforma**, no
+Otro producto dentro del mismo dominio (el medidor de consumo facturable): mide **volumen de plataforma**, no
 tableros. `analytics_list_tx_scope({})` (sin parámetros, el scope lo resuelve la
 DB por `auth.uid()`) es además la forma más rápida de descubrir en qué
 organizaciones y proyectos podés operar.
@@ -1359,7 +1355,7 @@ de la organización** si el caller no llega a todos sus proyectos. Y cuenta TODO
 los forms, tengan o no `has_analytics`.
 
 **Consumo v2 y TX activas [verificado en `analytics-dynamo` `main`, `mcp/src/tools/tx-console.ts`, 2026-11-18].**
-Desde #14821 solo cuenta lo que sigue **activo**: las respuestas dadas de baja no se facturan. Las lecturas
+Desde noviembre de 2026 solo cuenta lo que sigue **activo**: las respuestas dadas de baja no se facturan. Las lecturas
 `get_org_tx_summary`, `get_project_tx_summary`, `get_project_tx_usage`, `list_tx_usage_rows`, `get_tx_plan` y
 `list_tx_usage_all` aceptan `include_inactive` (boolean, default `false`; `true` suma las bajas). Las filas traen
 `tx_count` (sigue `include_inactive`) y `tx_active` (activas siempre; `null` en un mes cerrado antes de que el
@@ -1398,10 +1394,9 @@ Analytics no distingue cómo entró una respuesta: todo lo que queda en
 deja huellas que cambian lo que el tablero muestra. Antes de tocar un spec porque
 "el número no cuadra", mirá de dónde salió el dato.
 
-**Carga máquina a máquina (M2M).** Scripts y migraciones legacy
-(`forms-legacy-migration`) que escriben con un token de Entra `client_credentials`
-contra el data plane de Forms
-(`POST /api/rpc/submit_offline_form_response_with_outcome`), o agentes que usan un
+**Carga máquina a máquina (M2M).** Scripts y migraciones de datos de un sistema
+legado que escriben con una credencial de servicio de Entra (`client_credentials`)
+contra la API de datos de Forms (la provisiona Dynamo), o agentes que usan un
 token de máquina del gateway.
 
 - **La fecha de envío es la de la carga.** El motor fecha todo por
@@ -1429,11 +1424,11 @@ automáticos").** `forms_set_schedule_rule` crea respuestas nuevas en un form
 destino según una fecha: cadencias `rolling_months`, `rolling_days`,
 `calendar_month`, `weekly` y `once` (calendario de clases), y `reconcile_sweep`
 (corrige valores sin crear). Corren solas a las 05:00 de Bogotá; las
-`weekly`/`once` además disparan en el mismo guardado del envío (`cadence.on_submit`, prendido en todas las habilitadas por #11679; en las demás es opt-in) y tienen una corrida de cierre a las 23:30. El job de 10 minutos se retiró (#11679). Se inspeccionan con `forms_list_schedule_rules`,
+`weekly`/`once` además disparan en el mismo guardado del envío (`cadence.on_submit`, prendido en todas las que ya estaban habilitadas al introducirlo; en las demás es opt-in) y tienen una corrida de cierre a las 23:30. El job de 10 minutos se retiró. Se inspeccionan con `forms_list_schedule_rules`,
 `forms_list_schedule_runs` y `forms_list_schedule_occurrences`;
 `forms_run_schedule_rules` corre en `dry_run` por default y
 `forms_void_schedule_occurrence` anula una ocurrencia. No las confundas con
-`ops_automation_*`, el planner del board de ops: es otro producto. Ojo con los
+`ops_automation_*`, el planner de Ops de Dynamo: es otro producto. Ojo con los
 defaults: una regla M1 nace encendida (`enabled` por default `true`) y corre sola
 en el próximo cron; una automatización de ops nace apagada.
 
@@ -1590,7 +1585,7 @@ celdas contra `forms_list_form_responses` de los dos forms antes de entregar.
   previsualización, y `analytics_run_widget_query` sirve el saldo completo con
   `filters_applied:false`: nunca la mitad (solo ingresos), pero tampoco filtrado.
 - **(d) Sin aviso.** El semáforo solo **pinta**. Avisar a Logística cuando el saldo
-  cae bajo el mínimo es otro producto (#19282): no lo prometas.
+  cae bajo el mínimo es otro producto: no lo prometas.
 - **(e) Sin cross-filter, sin `detail_panel` y sin UI de autoría** de
   `column_by`/`sign` en el panel de componentes: se escribe por MCP o JSON. Con
   otra `variant` que no sea `matrix`, el componente muestra `invalid-config`.
@@ -1771,7 +1766,7 @@ celdas contra `forms_list_form_responses` de los dos forms antes de entregar.
 - **Mandar dos llaves de `style.label_overrides` que solo difieren en mayúsculas**
   (`"SI"` y `"Si"`) — no viajan por MCP: el cliente rechaza el cuerpo (`MCP request
   body gives the same key twice in one object`) y claude.ai solo muestra «Tool
-  execution failed. You can try again.». Una sola llave alcanza (#7556, §7.8).
+  execution failed. You can try again.». Una sola llave alcanza (§7.8).
 - **Poner `time_range` en un saldo de inventario** — da el movimiento del
   período, no el saldo (§4.12, límite a).
 - **Esperar que el `filter_bar` filtre las entregas de un saldo** con el alias
@@ -1785,7 +1780,7 @@ celdas contra `forms_list_form_responses` de los dos forms antes de entregar.
 
 ## 7. Diseño visual, mobile y filtros cruzados (`style`, `theme`, lint)
 
-Capa de presentación del spec (SDD "Analytics mobile y widgets": §4.5, §5, §6, §9.3 y §5.12). Es opcional y **no sube `spec_version`**: todo vive en `style` y `theme`, que el gate SQL no valida salvo los `field_key` que nombran (binding completo, `unbound_fields`); los valida el ajv del MCP y el lint. Qué versión del MCP (`@dynamotechtvt/analytics-mcp`) necesitás:
+Capa de presentación del spec. Es opcional y **no sube `spec_version`**: todo vive en `style` y `theme`, que el gate SQL no valida salvo los `field_key` que nombran (binding completo, `unbound_fields`); los valida el ajv del MCP y el lint. Qué versión del MCP (`@dynamotechtvt/analytics-mcp`) necesitás:
 
 | Capacidad | MCP |
 |---|---|
@@ -1802,7 +1797,7 @@ Punto de partida: `analytics_get_spec_format` → ejemplo `design_v2_cartera` (g
 
 ### 7.1 Un solo diseño (v2)
 
-- **El diseño v1 ("clásico") se retiró** (SDD «retirar el diseño v1»). Todo spec se dibuja en v2, declare `theme.design` o no, en la SPA, el editor y los links públicos. No hay selector de diseño ni migración que pedir: los tableros de PROD ya están en v2.
+- **El diseño v1 ("clásico") se retiró** Todo spec se dibuja en v2, declare `theme.design` o no, en la SPA, el editor y los links públicos. No hay selector de diseño ni migración que pedir: los tableros de PROD ya están en v2.
 - **`theme.design` es opcional y se ignora.** Escribí `"v2"` (es lo que escriben el editor, el draft y los ejemplos, y es lo único que habilita `surface:"dark"`, §7.2). `"v1"` sigue validando para no romper specs viejos, pero no cambia nada y da el warning `design_v1_retired`: quitalo o poné `"v2"`.
 - **Todo nace v2.** Tablero nuevo, con o sin presence, en el editor y en el MCP: `theme: { design:"v2", surface:"auto", density:"comfortable", card:"outlined", canvas:"tinted" }`, conteos con `number_format:"entero"`, sin un solo hex. Ese tema es el mismo en la SPA y en el MCP (`NEW_BOARD_THEME`, `shared/spec-style`).
 - **Sin spec también es v2.** Un tablero sin fila de spec (o con una que no valida) se dibuja con un spec v2 armado en memoria: la grilla de métricas o, con presence, la réplica de presencia (§1.3). El editor arranca del mismo preset v2 y lo escribe recién cuando el admin guarda.
@@ -1972,7 +1967,7 @@ Según el tipo y la cara (el schema y `get_spec_format` lo dicen por clave):
 
 **Volver a automático.** Borrá `order`, `span`, `tablet_span` y `height` de `style.mobile`; `hidden` y `variant` se quitan aparte (son decisiones de contenido).
 
-### 7.12 Filtros cruzados en capas (SDD §5.12, PRs 2.10a–c)
+### 7.12 Filtros cruzados en capas
 
 Los filtros cruzados combinan las selecciones de **varios visuales** (capas) y de varios valores dentro de uno. **No hay clave de spec ni cambio de servidor**: es comportamiento de la SPA sobre el mismo canal runtime de R11 (mismas 4 ops, mismos topes). Rige en todo tablero con `interactions` y sin selección no cambia ni un píxel. Como autor solo decidís **quién emite** y, en el ledger, **una columna oculta**.
 
@@ -2048,7 +2043,7 @@ Claves que llegaron para reproducir tableros hechos a mano (HTML) con el motor d
 
 - `style.max_rows` (1..500): la tabla dibuja solo las primeras N filas **después** de ordenar (`sort_by`), p. ej. «las 14 alertas más antiguas». No hay «ver todas»: si hace falta el resto, otra tabla o el drill.
 - `interactions.emit:false` en una tabla cuyas columnas tienen slicer (incluso oculto): sin esto, un clic en la celda filtra el tablero en vez de abrir el registro.
-- `map`: `style.basemap:"co-departments"` (contorno de Colombia en el bundle, sin tiles), `query.value` (un número por punto, para colorear con `thresholds`), `query.record_columns` (los valores de la respuesta en los puntos de UNA respuesta, para `detail_panel` `record`) y `style.stroke_when` (borde en los puntos que cumplen, p. ej. abiertas). **Carga diferida (#17915):** en `geo` con `record_columns`, `query.record_load:"lazy"` saca los registros del sobre del mapa y el panel los pide al abrir el punto (en vivo, por el mismo RPC); `query.record_eager_columns` (1..3 claves de `record_columns`) deja esas en el sobre, y si usas `style.stroke_when` su `field` tiene que estar en `record_eager_columns` o la spec es `invalid_spec`. Default `"eager"` (como siempre). Fuente: descripción de `analytics_get_spec_format` en `analytics-dynamo` `main`.
+- `map`: `style.basemap:"co-departments"` (contorno de Colombia en el bundle, sin tiles), `query.value` (un número por punto, para colorear con `thresholds`), `query.record_columns` (los valores de la respuesta en los puntos de UNA respuesta, para `detail_panel` `record`) y `style.stroke_when` (borde en los puntos que cumplen, p. ej. abiertas). **Carga diferida:** en `geo` con `record_columns`, `query.record_load:"lazy"` saca los registros del sobre del mapa y el panel los pide al abrir el punto (en vivo, por el mismo RPC); `query.record_eager_columns` (1..3 claves de `record_columns`) deja esas en el sobre, y si usas `style.stroke_when` su `field` tiene que estar en `record_eager_columns` o la spec es `invalid_spec`. Default `"eager"` (como siempre). Fuente: descripción de `analytics_get_spec_format` en `analytics-dynamo` `main`.
 - **`query.place {field_key, catalog:"co-municipios"}` (541): fuente de coordenadas de respaldo.** Una respuesta sin lat/lng en `field_key` se dibuja en la cabecera del municipio que dice ese campo («Municipio/ Departamento/ País» o código DIVIPOLA; 1.122 municipios DANE). El dato capturado gana. Un homónimo sin departamento («Rionegro») o un texto desconocido no dibuja punto: si el form trae el municipio sin departamento, sumale el departamento en el texto o en el recurso. Usalo cuando el form tiene el municipio pero nadie captura GPS.
 
 **Barra de filtros**
