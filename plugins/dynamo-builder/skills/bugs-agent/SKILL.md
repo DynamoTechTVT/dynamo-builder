@@ -39,7 +39,7 @@ Llamá `dynamo_session_status({})` y leé:
 | Qué mirar | Por qué importa |
 |---|---|
 | El **ambiente** (PROD o QA) | Un caso sin ambiente obliga a adivinar contra qué probar. En PROD todo lo escrito es real. |
-| Los **permisos por app** que informa | Si la acción que falla exige un permiso que la sesión no tiene, es probable que sea acceso, no un defecto. |
+| Los **permisos** que informa (hoy los detalla para ops, analytics, forms y auth; para las demás apps no dice nada) | Si la acción que falla es de una de esas apps y exige un permiso que la sesión no tiene, es probable que sea acceso, no un defecto. Para las otras apps, el permiso se nota cuando una tool responde `NO_PERMISSION` (sección 2). |
 
 Después, explicale al usuario en palabras simples qué ambiente es y qué puede hacer.
 
